@@ -34,12 +34,24 @@
     --ok:#0f9d58; --bad:#d93025; --warn:#a15c00; --accent:#2563eb;
     --okbg:#e8f5ec; --badbg:#fdecea; --warnbg:#fdf6e3;
     --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    /* 正文不再是等宽字：整个转录区以前只有 --mono，`var(--sans)` 从来没定义过，
+       于是「引用一个不存在的值 → 继承 → 还是等宽」，读起来像 tail 日志而不是对话。
+       等宽只留给代码、路径、命令这些真需要对齐的东西。 */
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    /* diff 的三色成对出现：前景 + 行底色 + 左侧竖条。以前 .add .c 写死 #8fd6a8
+       这种深色主题的值，浅底上等于浅字浅底 ——「查看修改」看着像坏了就是这个。 */
+    --diff-add:#0b6b3f; --diff-add-bg:#eaf7ef; --diff-add-bar:#1f9d5c;
+    --diff-del:#b3261e; --diff-del-bg:#fdeceb; --diff-del-bar:#d93c33;
+    --diff-ln:#a9b1bd;
   }
   :root[data-mode="dark"]{
     --bg:#0f1115; --panel:#161a21; --line:#242b36; --fg:#e6e9ef; --dim:#8b95a7;
     --hover:#1d232c; --input:#0c0f14; --soft:#2a3240; --hoverline:#35507a;
     --ok:#3ddc97; --bad:#ff6b6b; --warn:#ffb454; --accent:#7aa2f7;
     --okbg:#1f4a3a; --badbg:#4a2020; --warnbg:#54431f;
+    --diff-add:#79e0a6; --diff-add-bg:#123021; --diff-add-bar:#2fbf72;
+    --diff-del:#ff9d97; --diff-del-bg:#331a19; --diff-del-bar:#e5534b;
+    --diff-ln:#4b5566;
   }
   :root[data-font="mono"] body{font-family:var(--mono,ui-monospace,SFMono-Regular,Menlo,monospace)}
   .phead{display:flex;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap}
@@ -288,7 +300,7 @@
   .wchip:hover{border-color:var(--accent);color:var(--accent);transform:translateY(-1px)}
   .wchip.ghost{border-style:dashed;color:var(--dim)}
   /* 右边给「…」留出位置，否则长标题会从按钮底下钻出来一截 */
-  .sess{position:relative;padding-right:24px}
+  .sess{position:relative;padding-right:24px;line-height:1.6}
   /* 会话是两行（标题 + 时间），居中的话三个点会停在两行之间的缝里；
      贴着标题那一行的中线才对得上。 */
   .sess .smore{position:absolute;right:2px;top:6px;transform:none}
@@ -350,7 +362,9 @@
   .skmore:hover{color:var(--fg)}
   /* 标题单独一行，且给右边留出三个点的位置——
      不留的话标题会一直画到按钮底下，跟「…」叠在一起。 */
-  .sess b{display:block;color:var(--fg);font-weight:500;font-size:12px;
+  /* 左栏的层级照 DSH：标题 13px 正文色、次行 11.5px 三级灰。
+     以前标题 12px、次行 11.5px，两行几乎一样重，扫列表时分不清哪行是名字。 */
+  .sess b{display:block;color:var(--fg);font-weight:500;font-size:13px;line-height:1.45;
     padding-right:30px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .side-foot{border:0;border-top:1px solid var(--line);background:transparent;color:var(--dim);text-align:left;padding:11px 18px;cursor:pointer;font-size:12px}
   .side-foot:hover{color:var(--fg);background:var(--hover)}
@@ -362,51 +376,66 @@
   .account .who i{font-style:normal;font-size:10px;color:var(--dim)}
   .account .mem{font-size:9.5px;border:1px solid var(--warnbg);color:var(--warn);border-radius:999px;padding:1px 6px}
   .account .mem.free{border-color:var(--line);color:var(--dim)}
-  .run{border:1px solid var(--line);border-radius:9px;margin:8px 0;background:var(--input);overflow:hidden}
-  .rhead{display:flex;align-items:center;gap:9px;padding:7px 11px;cursor:pointer;font-size:11.5px;color:var(--dim);user-select:none}
-  .rhead:hover{color:var(--fg)}
-  .rhead .car{font-size:9px;color:var(--soft);width:10px}
-  .rhead .ttl{color:var(--dim)}
-  .rhead .sum{margin-left:auto;display:flex;gap:7px;font-family:var(--mono);font-size:10.5px}
-  .rhead .sum .add{color:var(--good)}
+  /* 一轮 = 一条「过程」，不是一张卡片。DSH 桌面版把过程做成 24px 的披露行：
+     没有边框、没有底色，悬停才浮出一点灰。带框的卡片在对话里叠起来像一排骨牌，
+     答案被挤到屏幕外好几屏。 */
+  .run{border:0;border-radius:0;margin:0;background:none;overflow:visible}
+  .rhead{display:flex;align-items:center;gap:8px;padding:3px 8px;border-radius:7px;
+    cursor:pointer;font-size:12.5px;color:var(--dim);user-select:none}
+  .rhead:hover{background:var(--hover);color:var(--fg)}
+  .rhead .car{flex:0 0 10px;font-size:9px;color:var(--soft);transition:transform .12s}
+  .rhead .ttl{color:inherit}
+  .rhead .sum{margin-left:auto;display:flex;gap:7px;font-family:var(--mono);font-size:11px}
+  .rhead .sum .add{color:var(--ok)}
   .rhead .sum .del{color:var(--bad)}
-  .rbody{padding:0 0 4px}
+  .rbody{padding:0 0 2px}
   .run.fold .rbody{display:none}
   /* 「只留结论」：把思考行和工具行都藏掉，文件卡片还在——那是结果本身 */
   .run.hideproc .rbody .row{display:none}
-  .run .foldall{margin-left:auto;background:none;border:1px solid var(--line);color:var(--dim);
-    border-radius:6px;padding:1px 8px;font-size:10.5px;cursor:pointer}
-  .run .foldall:hover{color:var(--fg);border-color:var(--hoverline)}
-  /* 「能点开」的暗示：常显但很轻，不抢过程的注意力 */
-  .run .hint{color:var(--soft);font-size:10.5px;margin-left:10px}
+  /* 这个开关偶尔才用，常显就是每张卡上多挂一个按钮。箭头已经说明能收，
+     剩下的交给悬停（触屏上一直显示，否则永远找不到）。 */
+  .run .foldall{margin-left:8px;background:none;border:0;color:var(--dim);border-radius:5px;
+    padding:1px 5px;font-size:11px;cursor:pointer;opacity:0;transition:opacity .12s}
+  .rhead:hover .foldall,.run .foldall:focus-visible{opacity:1}
+  .run .foldall:hover{color:var(--fg);background:var(--soft)}
+  @media (hover:none){ .run .foldall{opacity:1} }
+  /* 「click to fold」是解释器的口气：左边那个箭头已经把这件事说完了 */
+  .run .hint{display:none}
   .run.fold .car{transform:rotate(-90deg)}
-  .rbody .row{padding-left:10px}
-  .think{border-left:2px solid #2f3a4a;padding:2px 0 2px 10px;margin:6px 0;color:var(--dim);font-size:11.5px;white-space:pre-wrap;line-height:1.6;max-height:260px;overflow:auto}
-  .think .hd{display:flex;align-items:center;gap:6px;color:var(--dim);font-size:11px;cursor:pointer;user-select:none;margin-bottom:3px}
+  .rbody .row{padding-left:20px}
+  .think{border-left:2px solid var(--line);padding:2px 0 2px 12px;margin:8px 0;color:var(--dim);
+    font-size:12.5px;white-space:pre-wrap;line-height:1.7;max-height:260px;overflow:auto}
+  .think .hd{display:flex;align-items:center;gap:6px;color:var(--dim);font-size:11.5px;cursor:pointer;user-select:none;margin-bottom:3px}
   .think.fold .bd{display:none}
-  .say{background:var(--hover);border:1px solid var(--line);border-radius:9px;padding:9px 12px;margin:7px 0;white-space:pre-wrap;line-height:1.65;font-size:12.5px;color:var(--fg)}
+  /* 回答就是回答：以前它戴着灰底、左边一条蓝竖线、四周圆角，读起来像引用块。
+     DSH 桌面版的结论是直接排在页面上的正文，框只留给真正要隔开的东西（代码、表格） */
+  .say{background:none;border:0;border-radius:0;padding:0;margin:8px 0 14px;
+    white-space:pre-wrap;line-height:1.75;font-size:14.5px;color:var(--fg);font-family:var(--sans)}
   /* 收笔后这段是排过版的 HTML：pre-wrap 会把 md() 里的换行当字面空白，
      段落之间多出几行空，所以渲染过的用 normal */
   .say.rendered{white-space:normal}
   .say.typing::after{content:'▍';color:var(--accent);animation:blink 1s steps(2) infinite}
   @keyframes blink{50%{opacity:0}}
-  .fcard{display:flex;align-items:center;gap:9px;border:1px solid var(--line);background:var(--hover);border-radius:8px;padding:7px 11px;margin:6px 0;font-size:11.5px;cursor:pointer}
-  .fcard:hover{border-color:var(--hoverline)}
+  .fcard{display:flex;align-items:center;gap:9px;border:1px solid var(--line);background:var(--bg);border-radius:10px;padding:7px 11px;margin:5px 0;font-size:12.5px;cursor:pointer;max-width:100%}
+  .fcard:hover{background:var(--hover);border-color:var(--hoverline)}
   .fcard.gone .fn{color:var(--bad);text-decoration:line-through;text-decoration-thickness:1px}
-  .fcard .fn{font-family:var(--mono);color:#9fd0ff;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .fcard .st{color:var(--dim);font-size:10.5px}
-  .fcard .add{color:var(--good);font-family:var(--mono)}
+  /* 文件名用正文色 + 等宽：浅色主题里写死 #9fd0ff 等于白字白底 */
+  .fcard .fn{font-family:var(--mono);color:var(--fg);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .fcard .st{color:var(--dim);font-size:11.5px;white-space:nowrap}
+  .fcard .add{color:var(--diff-add);font-family:var(--mono)}
   .fcard .del{color:var(--bad);font-family:var(--mono)}
   /* 增删数字对齐：+1 −12 和 +12 −1 要能一眼分清 */
   .fcard .add{margin-right:2px}
-  .diffbox{margin:4px 0 10px;border:1px solid var(--line);border-radius:8px;overflow:auto;max-height:340px;background:var(--input);font:11.5px/1.55 var(--mono)}
+  /* 对话里内嵌的那块 diff（apply_patch 的预览）：和右侧面板同一套令牌，
+     否则浅色主题下这里是浅绿描浅绿，等于看不见改了什么 */
+  .diffbox{margin:4px 0 10px;border:1px solid var(--line);border-radius:8px;overflow:auto;max-height:340px;background:var(--bg);font:11.5px/1.6 var(--mono)}
   .diffbox .ln{display:flex;white-space:pre;min-width:max-content}
-  .diffbox .ln .n{width:34px;flex:0 0 34px;text-align:right;padding:0 7px;color:#3d4654;user-select:none}
+  .diffbox .ln .n{width:34px;flex:0 0 34px;text-align:right;padding:0 7px;color:var(--diff-ln);user-select:none}
   .diffbox .ln .c{flex:1;padding-right:12px}
-  .diffbox .ln.add{background:var(--okbg)}
-  .diffbox .ln.add .c{color:#8fd6a8}
-  .diffbox .ln.del{background:var(--badbg)}
-  .diffbox .ln.del .c{color:#e2999c}
+  .diffbox .ln.add{background:var(--diff-add-bg);box-shadow:inset 3px 0 0 var(--diff-add-bar)}
+  .diffbox .ln.add .c{color:var(--diff-add)}
+  .diffbox .ln.del{background:var(--diff-del-bg);box-shadow:inset 3px 0 0 var(--diff-del-bar)}
+  .diffbox .ln.del .c{color:var(--diff-del)}
   .diffbox .ln.hunk .c{color:var(--dim)}
   .fpick{display:none;background:var(--panel);border:1px solid var(--soft);border-radius:9px;
     margin-bottom:6px;overflow:hidden;max-height:230px;overflow-y:auto}
@@ -580,21 +609,28 @@
     #plusBtn,#micBtn{width:44px;height:44px;align-self:flex-end;border-radius:10px;flex:0 0 44px}
     /* 右侧 diff 面板在手机上占满整屏，不再和对话挤在一起。
        `.on` 那条规则写在媒体查询外面，权重更高——这里必须连它也一起覆盖，
-       否则手机上打开面板只得到 46% 宽、还从左边探出去一截。 */
-    #stage>#diffPane,#stage>#diffPane.on{position:fixed;inset:0;z-index:80;width:100%;height:100%;
+       否则手机上打开面板只得到 46% 宽、还从左边探出去一截。
+       关掉时必须真的不占位：把 `.on` 一起写成 fixed 全屏，等于手机上永远挂着
+       一块空白面板盖住整个对话（点文件不出现内容、点 × 也还是一片白）。 */
+    #stage>#diffPane{display:none}
+    #stage>#diffPane.on{display:flex;position:fixed;inset:0;z-index:80;width:100%;height:100%;
       flex:1 1 100%;min-width:0;max-width:none;
       padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
     #slashPop{bottom:calc(var(--jumpb,112px) + env(safe-area-inset-bottom))}
   }
   header .brand{color:var(--fg);font-weight:600;letter-spacing:.02em}
-  header .pill{background:var(--hover);border:1px solid var(--line);border-radius:999px;padding:2px 10px;font-family:var(--mono);font-size:11px;white-space:nowrap;cursor:pointer}
+  /* 顶栏那几枚状态胶囊：等宽字让它们看起来像调试输出，DSH 那边用的是正文体 */
+  header .pill{background:var(--hover);border:1px solid var(--line);border-radius:999px;padding:2px 10px;font-family:var(--sans);font-size:11.5px;white-space:nowrap;cursor:pointer}
   header .pill:hover{border-color:var(--hoverline)}
   #sid{max-width:200px;overflow:hidden;text-overflow:ellipsis}
   header .pill.ok{color:var(--ok);border-color:var(--okbg)}
   header .pill.bad{color:var(--bad);border-color:var(--badbg)}
   /* 分栏容器：对话总是 flex:1，diff 面板宽度从 0 长出来 */
   #stage{flex:1;display:flex;min-height:0;min-width:0}
-  #log{flex:1;overflow:auto;padding:16px 20px;font-family:var(--mono);font-size:12.5px;min-width:300px}
+  #log{flex:1;overflow:auto;padding:20px 24px 8px;font-family:var(--sans);font-size:13.5px;min-width:300px}
+  /* 对话是一条居中的内容栏（Codex / DSH 桌面版都是这样）：宽屏下别让每行铺到
+     1400px，眼睛要来回横扫；代码块自己横向滚动，不受这一栏限制。 */
+  #log > *{width:100%;max-width:820px;margin-left:auto;margin-right:auto}
   /* ---- 右侧 diff 面板 ---- */
   /* 补全面板：从输入框上方长出来，不遮挡正文 */
   #slashPop{position:absolute;left:20px;right:20px;bottom:var(--jumpb,112px);max-height:min(320px,50vh);
@@ -610,42 +646,58 @@
     border-radius:5px;padding:1px 5px}
   .spitem.sel{background:var(--hover)}
   .sphead{font:10px var(--mono);color:var(--dim);text-transform:uppercase;letter-spacing:.07em;padding:6px 9px 3px}
+  /* ---- 右侧 diff 面板：照 DSH 的 DiffBlock，不照 Codex 的侧栏 ----
+     行级底色 + 左侧 3px 竖条 + 行首 +/-，是这套设计里最认得出的三件事；
+     以前这里把 add/del 的字色写死成深色主题的浅绿/浅红，浅底上等于看不见。 */
   #diffPane{flex:0 0 0;width:0;overflow:hidden;border-left:1px solid var(--line);
-    background:var(--panel);display:flex;flex-direction:column;transition:flex-basis .16s ease,width .16s ease}
-  #diffPane.on{flex:0 1 46%;width:46%;min-width:260px;max-width:720px}
-  .dphead{display:flex;align-items:center;gap:8px;padding:9px 14px;border-bottom:1px solid var(--line);flex:0 0 auto}
-  .dpfile{font:12px var(--mono);color:var(--fg);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .dpstat{font:10.5px var(--mono);color:var(--dim);white-space:nowrap}
-  .dpopen{background:transparent;border:1px solid var(--line);color:var(--dim);border-radius:6px;
-    font:10.5px var(--mono);padding:3px 8px;cursor:pointer;white-space:nowrap}
-  .dpopen:hover{color:var(--fg);border-color:var(--hoverline)}
+    background:var(--bg);display:flex;flex-direction:column;transition:flex-basis .16s ease,width .16s ease}
+  #diffPane.on{flex:0 1 46%;width:46%;min-width:280px;max-width:760px}
+  .dphead{display:flex;align-items:center;gap:8px;padding:11px 14px;border-bottom:1px solid var(--line);flex:0 0 auto}
+  .dpfile{font:500 13px var(--sans);color:var(--fg);flex:1;min-width:0;overflow:hidden;
+    text-overflow:ellipsis;white-space:nowrap}
+  .dpstat{font:11.5px var(--mono);color:var(--dim);white-space:nowrap;font-variant-numeric:tabular-nums}
+  .dpstat .add{color:var(--diff-add)}
+  .dpstat .del{color:var(--diff-del)}
+  .dpopen{background:transparent;border:0;color:var(--dim);border-radius:7px;
+    font:12px var(--sans);padding:4px 8px;cursor:pointer;white-space:nowrap}
+  .dpopen:hover{color:var(--fg);background:var(--hover)}
   .dpopen[disabled]{opacity:.5;cursor:default}
-  /* ── 代码视图：行号 + 四种 token，照 Codex 右侧那块 ─────────────── */
-  .dpmode{background:transparent;border:1px solid var(--line);color:var(--dim);border-radius:7px;
-    font:11.5px var(--sans);padding:4px 10px;cursor:pointer;flex:0 0 auto}
-  .dpmode:hover{color:var(--fg);border-color:var(--hoverline)}
-  .dpmode.on{color:var(--fg);border-color:var(--hoverline);background:var(--hover)}
-  .codeview{font:12.5px/20px var(--mono);padding:6px 0 14px;background:transparent}
+  .dpmode{background:transparent;border:0;color:var(--dim);border-radius:7px;
+    font:12px var(--sans);padding:4px 10px;cursor:pointer;flex:0 0 auto}
+  .dpmode:hover{color:var(--fg);background:var(--hover)}
+  .dpmode.on{color:var(--fg);background:var(--soft)}
+  /* ── 代码视图：行号 + 四种 token ─────────────── */
+  .codeview{font:12.5px/20px var(--mono);padding:4px 0 18px;background:transparent}
   .cl{display:flex;min-height:20px}
   .cl:hover{background:var(--hover)}
-  .cn{flex:0 0 44px;text-align:right;padding-right:12px;color:var(--dim);opacity:.55;
-    user-select:none;font-size:11px;line-height:20px}
+  .cn{flex:0 0 46px;text-align:right;padding-right:12px;color:var(--diff-ln);
+    user-select:none;font-size:11px;line-height:20px;font-variant-numeric:tabular-nums}
   .cc{flex:1 1 auto;white-space:pre;overflow-x:auto;padding-right:14px;color:var(--fg)}
   .c-kw{color:#8a3fa8}
   .c-str{color:#1f7a4d}
   .c-num{color:#b4671a}
   .c-com{color:var(--dim);opacity:.9;font-style:italic}
-  .dpclose{background:none;border:0;color:var(--dim);cursor:pointer;font-size:13px;padding:2px 4px;border-radius:5px}
+  :root[data-mode="dark"] .c-kw{color:#c792ea}
+  :root[data-mode="dark"] .c-str{color:#8fd6a8}
+  :root[data-mode="dark"] .c-num{color:#ffb454}
+  .dpclose{background:none;border:0;color:var(--dim);cursor:pointer;font-size:14px;padding:3px 6px;border-radius:7px}
   .dpclose:hover{color:var(--fg);background:var(--hover)}
-  .dpbody{flex:1;overflow:auto;font:11.5px/1.55 var(--mono);padding:6px 0}
+  .dpbody{flex:1;overflow:auto;font:12.5px/20px var(--mono);padding:4px 0 22px}
   .dpbody .ln{display:flex;white-space:pre;min-width:max-content}
-  .dpbody .ln .n{width:38px;flex:0 0 38px;text-align:right;padding:0 8px;color:#3d4654;user-select:none}
-  .dpbody .ln .c{flex:1;padding-right:14px}
-  .dpbody .ln.add{background:var(--okbg)}
-  .dpbody .ln.add .c{color:#8fd6a8}
-  .dpbody .ln.del{background:var(--badbg)}
-  .dpbody .ln.del .c{color:#e2999c}
+  .dpbody .ln .n{width:44px;flex:0 0 44px;text-align:right;padding:0 10px 0 0;color:var(--diff-ln);
+    user-select:none;font-size:11px;font-variant-numeric:tabular-nums}
+  .dpbody .ln .c{flex:1;padding:0 14px 0 10px}
+  /* 增删行的「底色 + 竖条」：整行铺满，看得出这一段整体新增还是整体删除 */
+  .dpbody .ln.add{background:var(--diff-add-bg);box-shadow:inset 3px 0 0 var(--diff-add-bar)}
+  .dpbody .ln.add .c{color:var(--diff-add)}
+  .dpbody .ln.add .c::before{content:'+ '}
+  .dpbody .ln.del{background:var(--diff-del-bg);box-shadow:inset 3px 0 0 var(--diff-del-bar)}
+  .dpbody .ln.del .c{color:var(--diff-del)}
+  .dpbody .ln.del .c::before{content:'- '}
   .dpbody .ln.hunk .c{color:var(--dim)}
+  /* diff 模式不要行号：那一列会在增删之间跳号（见 renderDiff 里的注释） */
+  #dpBody.diff .ln .n{display:none}
+  #dpBody.diff .ln .c{padding-left:12px}
   .dpempty{padding:18px 16px;color:var(--dim);font:12.5px var(--sans,inherit)}
   /* 产物预览：图铺满面板宽度、深色底上留一点边距；pdf 直接内嵌，免得多点一次 */
   .dppreview{display:block;width:calc(100% - 24px);height:auto;margin:12px;border-radius:8px;
@@ -661,16 +713,22 @@
     box-shadow:0 6px 18px #0005}
   #jump.on{display:block}
   #jump:hover{background:#4a80ff}
-  .row{display:flex;gap:10px;padding:2px 0;white-space:pre-wrap;word-break:break-word}
-  /* 时间戳不许折行：跑到十几分钟时 `+1072.7s` 比 `+3.2s` 宽一倍，
-     52px 写死就会断成两行（" +1072.7 / s "），整列看着像错位 */
-  .row .t{color:var(--soft);flex:0 0 58px;text-align:right;font-size:10.5px;white-space:nowrap}
-  .row .c{flex:1;min-width:0}
+  .row{display:flex;align-items:flex-start;gap:10px;padding:3px 8px;border-radius:7px;
+    white-space:pre-wrap;word-break:break-word}
+  .row:hover{background:var(--hover)}
+  .row .c{flex:1;min-width:0;order:1}
+  /* 时间戳以前是左边 58px 的一列：每行都被它推右 68px，长短不一的正文于是排成
+     一条参差的左边缘，整屏看着像错位。耗时不是读正文时要盯的东西——放行尾，
+     用最轻的颜色，需要时扫一眼。 */
+  .row .t{order:2;flex:0 0 auto;margin-left:auto;color:var(--soft);font-size:10.5px;line-height:1.9;
+    white-space:nowrap;font-variant-numeric:tabular-nums}
   /* 答案和上面的卡片头左对齐。
      .row 是 flex，左边那列 58px 时间戳把答案整体推右了 68px，读起来像
      「回答被缩进了一级」，而它和 steps 行、产物行本该是一条竖线。答案不需要
      秒数，自己独占一行。 */
-  .row:has(> .c.answer){display:block;padding-left:0}
+  /* 答案自己独占一行（不要左边的时间戳列），但左右内边距要和别的行一致：
+     以前这里写 padding-left:0，答案比上面的步骤行整体左移 8px，读起来像缩进错位 */
+  .row:has(> .c.answer){display:block;padding-left:8px}
   .row:has(> .c.answer) > .t{display:none}
   /* 表格自带的左右框和 .answer 的蓝边并排，视觉上就是「两条竖线」：
      引用线留着，表格只保留上下框。 */
@@ -692,12 +750,16 @@
     .det{margin-left:0}
     .detpre{max-height:260px}
   }
-  .step{color:var(--accent);margin-top:10px}
-  .tool{color:var(--fg)}
+  /* 状态行和工具行是「过程」，永远比结论轻：以前它们一个用主色一个用正文色，
+     扫一眼分不清哪句是结论、哪句是它在干活。 */
+  .step{color:var(--dim);font-size:12.5px;margin-top:12px}
+  .tool{color:var(--dim)}
+  .row:hover .tool,.row:hover .step{color:var(--fg)}
   .ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}.dim{color:var(--dim)}
-  .answer{margin-top:14px;padding:12px;border-left:2px solid var(--accent);background:var(--hover);color:var(--fg);font-family:-apple-system,system-ui,sans-serif;font-size:13.5px;border-radius:0 6px 6px 0}
+  .answer{margin:6px 0 16px;padding:0;border:0;background:none;color:var(--fg);
+    font-family:var(--sans);font-size:14.5px;line-height:1.75}
   /* 回答渲染成 HTML 之后不能再靠 pre-wrap 排版，段落自带换行 */
-  .answer .mdp{white-space:pre-wrap;margin:0 0 8px;line-height:1.6}
+  .answer .mdp{white-space:pre-wrap;margin:0 0 12px;line-height:1.75}
   .answer .mdp:last-child{margin-bottom:0}
   .answer .mdh{font-weight:600;margin:10px 0 5px}
   .answer .mdh1{font-size:16px}
@@ -726,15 +788,53 @@
   /* 交付物是「收尾的东西」：给自己一个上限，两千个文件也不许把对话顶出屏幕 */
   #deliverables{padding:0 20px 12px;font-family:var(--mono);font-size:12.5px;max-height:34vh;overflow:auto}
   #deliverables:empty{display:none}
-  .art.more{display:block;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--hover);
-    color:var(--accent);cursor:pointer;padding:6px 0;font:12.5px var(--mono)}
-  .art{display:flex;gap:10px;align-items:flex-start;padding:5px 0;border-bottom:1px solid var(--hover);cursor:pointer;min-width:0}
+  /* ── 计划卡（update_plan）：一张，原地改写 ─────────────────────
+     以前这条事件每来一次就往过程流里贴一整份清单，长任务里同一份计划被抄
+     十几遍，往上翻全是它的残影。计划是「现在到第几步」的状态，不是「发生过
+     什么」的经过，所以只留一张卡，钉在输入框上方。 */
+  #planCard{padding:0 20px 8px}
+  #planCard[hidden]{display:none}
+  .plhead{display:flex;align-items:center;gap:8px;width:100%;min-width:0;
+    background:none;border:0;color:var(--fg);cursor:pointer;
+    font:12px var(--mono);padding:5px 0;text-align:left}
+  .plhead:hover{color:var(--accent)}
+  .plhead .plico{color:var(--dim);flex:0 0 auto}
+  /* 正在做的那一步是这一行的主语，长了就省略，不折行把输入框顶下去 */
+  .plhead .plnow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .plhead .plnow.alldone{color:var(--ok)}
+  .plhead .plcnt{color:var(--dim);flex:0 0 auto;font-variant-numeric:tabular-nums}
+  .plhead .plchev{color:var(--dim);flex:0 0 auto;font-size:10px}
+  .plbody{display:none;max-height:min(38vh,320px);overflow:auto;
+    border-left:2px solid var(--line);margin:2px 0 2px 6px;padding-left:10px}
+  #planCard.open .plbody{display:block}
+  /* 一步一行；中文没有空格，长步骤只能按词断，否则撑破卡片 */
+  .plrow{display:flex;gap:8px;font:12px var(--mono);padding:2px 0;
+    min-width:0;word-break:break-word}
+  .plrow .plmark{flex:0 0 12px;color:var(--dim)}
+  .plrow .plstep{flex:1;min-width:0;color:var(--dim)}
+  .plrow.completed .plstep{text-decoration:line-through}
+  .plrow.in_progress .plstep{color:var(--fg)}
+  .plrow.in_progress .plmark{color:var(--accent)}
+  /* 交付物：先一行摘要，点开才是清单。一次跑出上千个文件时，把这面墙直接摊在
+     输入框上方，答案会被顶出屏幕，而人先要的是「成了没」。 */
+  .dlhead{display:flex;align-items:center;gap:8px;width:100%;background:none;border:0;
+    color:var(--dim);padding:5px 6px;font:inherit;cursor:pointer;text-align:left;border-radius:7px}
+  .dlhead:hover{color:var(--fg);background:var(--hover)}
+  .dlhead .dlcar{flex:0 0 10px;font-size:9px;color:var(--soft)}
+  .dlhead .dltxt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .dlhead .dlbad{color:var(--bad)}
+  .dlbody.hide{display:none}
+  .art{display:flex;align-items:center;gap:9px;padding:3px 6px;border-radius:6px;cursor:pointer;min-width:0}
   .art:hover{background:var(--hover)}
   .art .artcol{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
-  .art .n{color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .art .meta{color:var(--dim);font:10.5px var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .art .n{flex:1;min-width:0;color:var(--fg);font-family:var(--mono);font-size:12px;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .art .meta{flex:0 0 auto;color:var(--dim);font:11px var(--mono);white-space:nowrap}
   .art .s{color:var(--dim)}
-  .badge{font-size:11px;padding:1px 7px;border-radius:999px;border:1px solid var(--line)}
+  .art.more{display:block;width:100%;text-align:left;background:none;border:0;
+    color:var(--accent);cursor:pointer;padding:5px 6px;font:12px var(--sans);border-radius:6px}
+  .badge{flex:0 0 auto;font-size:10.5px;padding:0 7px;border-radius:999px;border:1px solid var(--line);
+    color:var(--dim);font-family:var(--mono)}
   .badge.g{color:var(--ok);border-color:var(--okbg)}
   .badge.r{color:var(--bad);border-color:var(--badbg)}
   /* ---- 设置（弹窗里的表单） ---- */
@@ -800,11 +900,14 @@
   .provtag.set{color:var(--ok)}
 
   /* 多轮对话：用户这句话必须看得见。只显示模型的活，一屏过程里就分不清
-     这些步骤是为哪句话做的。 */
-  .umsg{display:flex;justify-content:flex-end;margin:16px 0 2px}
-  .umsg .b{max-width:min(78%,780px);background:var(--hover);border:1px solid var(--line);
-    border-radius:12px 12px 4px 12px;padding:9px 13px;color:var(--fg);white-space:pre-wrap;
-    word-break:break-word;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;font-size:13px;line-height:1.6}
+     这些步骤是为哪句话做的。
+     形状照 DSH 桌面版：右侧气泡、没有描边，用的是主色的淡底 —— 带边框的
+     灰盒子在浅色主题里像一张没加载完的图片。 */
+  .umsg{display:flex;justify-content:flex-end;margin:18px 0 6px}
+  .umsg .b{max-width:min(72%,640px);background:color-mix(in srgb,var(--accent) 8%,var(--bg));
+    border:0;border-radius:16px 16px 5px 16px;padding:11px 15px;color:var(--fg);
+    white-space:pre-wrap;word-break:break-word;font-family:var(--sans);
+    font-size:14.5px;line-height:1.7}
   .tsep{display:flex;align-items:center;gap:10px;margin:22px 0 2px;color:var(--dim);font-size:10.5px}
   .tsep::before,.tsep::after{content:'';height:1px;background:var(--line);flex:1}
 
@@ -919,6 +1022,9 @@
   .wtitle b{font-weight:600}
   @media (max-width:620px){
     footer{padding:8px 10px 12px}
+    /* 手机上这条路径本来就不显示，计划卡跟着收窄，别留 20px 的边 */
+    #planCard{padding:0 10px 6px}
+    .plbody{max-height:32vh}
     footer>form#run{border-radius:18px;padding:7px 10px}
     #run .crow .modelbtn{max-width:36%}
     #run .crow .appr #apprName{display:none}   /* 窄屏只留盾牌，字挤不下 */
@@ -966,6 +1072,19 @@
        这里给一个明确的口子：有多少没看的，点一下就回到最新 -->
   <button id="jump" title="Jump to the latest">↓ latest</button>
   <div id="deliverables"></div>
+  <!-- 计划（update_plan）钉在输入框上方，一张卡原地改写。
+       它不进过程流：计划是「现在到哪一步」，不是「发生过什么」——
+       每次更新都往对话里贴一份完整清单，等于把同一份行程单抄十几遍。 -->
+  <div id="planCard" hidden>
+    <button class="plhead" id="plHead" type="button" aria-expanded="false"
+            aria-controls="plBody" title="Expand / collapse the plan">
+      <span class="plico" aria-hidden="true">☰</span>
+      <span class="plnow" id="plNow"></span>
+      <span class="plcnt" id="plCnt"></span>
+      <span class="plchev" id="plChev" aria-hidden="true">▸</span>
+    </button>
+    <div class="plbody" id="plBody"></div>
+  </div>
   <footer>
     <div class="attach" id="attach"></div>
     <div class="fpick" id="fpick"></div>
@@ -1159,7 +1278,10 @@ $('#jump')?.addEventListener('click', () => { FOLLOW = true; followTail(true); }
 function placeJump(){
   const f = document.querySelector('footer');
   if (!f) return;
-  document.documentElement.style.setProperty('--jumpb', (f.offsetHeight + 14) + 'px');
+  // 计划卡也在这条浮层下面：只量 footer 的话，按钮会正好压在计划那一行上
+  const pc = $('#planCard');
+  const extra = pc && !pc.hidden ? pc.offsetHeight : 0;
+  document.documentElement.style.setProperty('--jumpb', (f.offsetHeight + extra + 14) + 'px');
 }
 window.addEventListener('resize', placeJump);
 document.fonts?.ready.then(placeJump);
@@ -1169,6 +1291,81 @@ setTimeout(() => {
   const f = document.querySelector('footer');
   if (f && window.ResizeObserver) new ResizeObserver(() => placeJump()).observe(f);
 }, 0);
+
+/* ── 计划卡（update_plan 的落点）────────────────────────────────
+   Codex 把计划常驻在对话上方，DSH 放在侧栏，形态不同但要点一样：同一条计划
+   只有一张卡，原处改写。这里只吃 `plan/updated` 的 steps，别的地方不许再往
+   过程流里塞计划 —— 那是「两次真相」的老毛病。 */
+let PLAN = [];
+let PLAN_OPEN = false;
+try { PLAN_OPEN = localStorage.getItem('uh.planOpen') === '1'; } catch {}
+const planEl = $('#planCard'), plBodyEl = $('#plBody'), plNowEl = $('#plNow'),
+      plCntEl = $('#plCnt'), plChevEl = $('#plChev'), plHeadEl = $('#plHead');
+
+/** 纯渲染：只吃 steps、只吐 HTML，不碰 DOM —— 测试把这段切出来单独跑 */
+function planBodyHTML(steps){
+  const mark = { completed: '✓', in_progress: '▸', pending: '·' };
+  return (steps || []).map((st) => {
+    const k = (st && st.status) || 'pending';
+    const cls = mark[k] ? k : 'pending';
+    return '<div class="plrow ' + cls + '">'
+      + '<span class="plmark">' + (mark[k] || '·') + '</span>'
+      + '<span class="plstep">' + esc(String((st && st.step) || '')) + '</span>'
+      + '</div>';
+  }).join('');
+}
+
+/** 卡片头上那句话：优先说「正在做哪一步」，全做完就说完成 */
+function planHead(steps){
+  const list = (steps || []).filter((s) => s && s.step);
+  const done = list.filter((s) => s.status === 'completed').length;
+  const now = list.find((s) => s.status === 'in_progress');
+  const allDone = list.length > 0 && done === list.length;
+  return {
+    done: done, total: list.length, allDone: allDone,
+    label: now ? String(now.step) : (allDone ? '完成' : '待开始'),
+  };
+}
+
+function setPlanOpen(open){
+  PLAN_OPEN = !!open;
+  if (!planEl) return;
+  planEl.classList.toggle('open', PLAN_OPEN);
+  plHeadEl?.setAttribute('aria-expanded', PLAN_OPEN ? 'true' : 'false');
+  if (plChevEl) plChevEl.textContent = PLAN_OPEN ? '▾' : '▸';
+  try { localStorage.setItem('uh.planOpen', PLAN_OPEN ? '1' : '0'); } catch {}
+  placeJump();
+}
+
+function renderPlan(steps){
+  PLAN = Array.isArray(steps) ? steps : [];
+  if (!PLAN.length){ resetPlan(); return; }
+  const h = planHead(PLAN);
+  planEl.hidden = false;
+  if (plNowEl){ plNowEl.textContent = h.label; plNowEl.classList.toggle('alldone', h.allDone); }
+  if (plCntEl) plCntEl.textContent = h.done + '/' + h.total;
+  // 每一步都会重发一次全量计划；没变就别重写，否则用户展开时的滚动位置、
+  // 选中的文字会跟着抖一下
+  const body = planBodyHTML(PLAN);
+  if (plBodyEl && plBodyEl.innerHTML !== body) plBodyEl.innerHTML = body;
+  // 全做完就自动收起来（后面多半是收尾），没做完回到用户上次的选择
+  setPlanOpen(h.allDone ? false : PLAN_OPEN);
+}
+
+function resetPlan(){
+  PLAN = [];
+  if (!planEl) return;
+  planEl.hidden = true;
+  planEl.classList.remove('open');
+  if (plBodyEl) plBodyEl.innerHTML = '';
+  if (plNowEl) plNowEl.textContent = '';
+  if (plCntEl) plCntEl.textContent = '';
+  placeJump();
+}
+
+plHeadEl?.addEventListener('click', () => setPlanOpen(!PLAN_OPEN));
+// 展开时卡会变高，浮层位置得跟着重算
+if (planEl && window.ResizeObserver) new ResizeObserver(() => placeJump()).observe(planEl);
 
 // 文本是逐字进来的，Observer 会连着触发很多次；rAF 里已做去重
 new MutationObserver(() => { followTail(); syncWelcome(); }).observe(logEl, { childList: true, subtree: true, characterData: true });
@@ -2282,6 +2479,7 @@ function startNewTask(){
   syncCkBtn();
   logEl.innerHTML = '';
   delivEl.innerHTML = '';
+  resetPlan();
   $('#sid').textContent = 'no session';
   started = Date.now();
   firstTs = 0;
@@ -4534,14 +4732,27 @@ function openRun(){
   return runGrp;
 }
 
+/** 一轮花了多久：不到一分钟给 `2.1s`，超过就给 `1m20s` —— 秒数堆到三位数没人读得下去 */
+function fmtSpan(ms){
+  const s = ms / 1000;
+  if (s < 60) return s.toFixed(1) + 's';
+  return Math.floor(s / 60) + 'm' + Math.round(s % 60) + 's';
+}
+
 function updateRunHead(){
   if (!runGrp) return;
   const { el, steps, files } = runGrp;
   let added = 0, removed = 0;
   for (const f of files.values()){ added += f.added; removed += f.removed; }
+  // 耗时是「每步 step/end - step/start 累加」，不是「第一条日志到最后一行的差」：
+  // 后者会把两轮之间的等待、用户离开的时间都串进来（57 步显示 17 分钟就是这么来的）。
+  // <0.5s 不写：那多半是同一条事件里连着发生的两步，写出来是 0.0s 的噪音。
+  const span = runGrp.durMs || 0;
+  const dur = span >= 500 ? ' · ' + fmtSpan(span) : '';
   el.querySelector('.ttl').textContent =
     (steps ? steps + (steps === 1 ? ' step' : ' steps') : 'working…')
-    + (files.size ? ' · ' + files.size + (files.size === 1 ? ' file' : ' files') : '');
+    + (files.size ? ' · ' + files.size + (files.size === 1 ? ' file' : ' files') : '')
+    + dur;
   el.querySelector('.sum').innerHTML = (files.size
     ? '<span class="add">+' + added + '</span><span class="del">−' + removed + '</span>'
     : '')
@@ -4677,7 +4888,11 @@ function replayFinish(){
     if (!st.card) continue;
     const n = Math.max(st.steps, st.touched);
     const ttl = st.card.querySelector('.ttl');
-    if (ttl) ttl.textContent = n ? n + (n === 1 ? ' step' : ' steps') : 'tools';
+    if (ttl){
+      // 这里以前只写步数：回放出来的历史会话，卡片头上永远没有耗时（实时的有）
+      const dur = (st.durMs || 0) >= 500 ? ' · ' + fmtSpan(st.durMs) : '';
+      ttl.textContent = (n ? n + (n === 1 ? ' step' : ' steps') : 'tools') + dur;
+    }
     // 历史会话默认收起过程：结论是用户要的东西，过程点开还在
     st.card.classList.add('fold');
   }
@@ -4746,8 +4961,15 @@ function pushThink(delta){
   followTail();
 }
 
+/** 垃圾路径：依赖、缓存、构建中间产物。它们删掉还能再生成，不是人写的东西。 */
+const JUNK_PATH_RE = /(^|\/)(node_modules|\.pnpm-store|\.yarn|\.gocache|gocache|go-build|\.go-build|\.cache|\.uvcache|uv-cache|\.turbo|\.parcel-cache|__pycache__|site-packages|dist-packages|\.venv|venv|\.gradle|\.cargo|\.mypy_cache|\.ruff_cache|\.pytest_cache|\.git)(\/|$)/i;
+
 /** 文件卡片：点开才去算 diff —— 大部分时候人只想知道「改了哪个文件」 */
 function fileCard(p, seq){
+  // 头一件事是把垃圾挡在屏幕上：历史日志里那些 `.gocache/... sha256=...`
+  // 是 checkpoint 还没加过滤时写进去的，一条会话能重放出 1701 张卡片，
+  // 把真正的改动和答案冲出屏幕好几屏。数据已经进了日志，只能在显示层挡。
+  if (JUNK_PATH_RE.test(String(p.path || '').replace(/^\.\//, ''))) return;
   const el = document.createElement('div');
   el.className = 'fcard';
   const size = p.after_size || 0
@@ -4825,6 +5047,10 @@ async function renderDiff(path, seq){
     // 等着的时候用户可能点了别的文件：迟到的响应不许覆盖新的
     if (DP_PATH !== path || DP_MODE !== 'diff') return;
     body.innerHTML = '';
+    // diff 模式不画行号：加了行又删了行，左右两套编号混在一列里只会
+    // 跳来跳去（2、3、2、4…）。DSH 的 DiffBlock 也不画号，`+`/`-` 和整行底色
+    // 已经把「这是新增还是删除」说完。要看行号切回「看原文」。
+    body.classList.add('diff');
     if (r.error){
       // 生成出来的东西没有逐行对比，但"看一眼"是能做到的：
       //   png/jpg → 直接贴图；pdf → 内嵌；其它二进制 → 给下载和 open。
@@ -4846,7 +5072,10 @@ async function renderDiff(path, seq){
       if (ln.classList.contains('add')) add++;
       else if (ln.classList.contains('del')) del++;
     }
-    $('#dpStat').textContent = add || del ? '+' + add + ' −' + del : '';
+    // 增删分开上色：一个灰的 `+3 −1` 看不出哪边是哪边（绿色只属于加号那半）
+    $('#dpStat').innerHTML = add || del
+      ? '<span class="add">+' + add + '</span> <span class="del">−' + del + '</span>'
+      : '';
     if (!body.children.length) body.innerHTML = '<div class="dpempty">这个文件这次没有文字上的改动。</div>';
   } catch (e) {
     if (DP_PATH === path) body.innerHTML = '<div class="dpempty">' + esc(String(e.message || e)) + '</div>';
@@ -4874,6 +5103,7 @@ async function renderCodeFile(path){
     }
     const text = await r.text();
     if (DP_PATH !== path || DP_MODE !== 'file') return;
+    body.classList.remove('diff');
     body.innerHTML = codeBlock(text, langOf(path));
     const n = text.split('\n').length;
     $('#dpStat').textContent = n + ' 行';
@@ -5758,13 +5988,23 @@ function render(kind, p){
     case 'budget/exceeded':
       procRow('bad', '■ ' + esc(p.message || 'stopped: token budget used up'));
       break;
-    case 'plan/updated': {
-      procRow('dim','plan:');
-      for (const st of p.steps || []) procRow('dim','  ' + (st.status==='completed'?'✓':st.status==='in_progress'?'▸':' ') + ' ' + esc(st.step));
-      break;
-    }
+    // 计划是「状态」不是「经过」：喂给常驻那张卡，原地改写。
+    // 以前这里每来一次就 procRow 一整份清单，长任务里同一份计划被抄十几遍
+    case 'plan/updated': renderPlan(p.steps || []); break;
     case 'text/delta': pushSay(p.text || ''); break;
     case 'reasoning/delta': pushThink(p.text || ''); break;
+    // 一步跑完：把它自己的耗时累到这一组上。回放里 runGrp 是每次现拼的临时对象，
+    // 所以还要往 replayStream 上抄一份，否则 replayFinish 重写标题时又变成没时间。
+    case 'step/end': {
+      const at = Number.isFinite(p._ts) ? p._ts : Date.now();
+      if (runGrp && runGrp.stepAt){
+        runGrp.durMs = (runGrp.durMs || 0) + Math.max(0, at - runGrp.stepAt);
+        runGrp.stepAt = 0;
+        if (REPLAY && replayStream) replayStream.durMs = runGrp.durMs;
+        updateRunHead();
+      }
+      break;
+    }
     case 'step/start':
       closeStreams();
       // 子 agent 的步骤不另开一组：它自己已经有「↳ worker1 started」这一行当着，
@@ -5772,6 +6012,9 @@ function render(kind, p){
       if (REPLAY) replayTouch(replayAnchor, Number(p.step_index) || 0);
       if (!p.agent){
         openRun().steps = (p.step_index || ((runGrp && runGrp.steps) || 0) + 1);
+        // 这一步什么时候开始的：`step/start` → `step/end` 才是真实耗时。
+        // 只按日志行算的话，模型先想 20 秒再动工具，卡片上会写 0.2s（假的）。
+        if (runGrp) runGrp.stepAt = Number.isFinite(p._ts) ? p._ts : Date.now();
         updateRunHead();
       }
       break;
@@ -5810,6 +6053,8 @@ function render(kind, p){
       if (p.agent) break;
       replaySplit();
       closeStreams();
+      // 收笔时间要在 closeRun 之前记：closeRun 里会 head 一次，之后 runGrp 就清空了
+      if (runGrp) runGrp.t1 = Number.isFinite(p._ts) ? p._ts : Date.now();
       closeRun();
       // stop_reason 是内部枚举（model / error / interrupted），屏幕上不该出现
       {
@@ -5906,7 +6151,8 @@ function artRow(){
   // 只数自己写的。把"跑的时候工作区里多出来的"也算进 produced，就是在替不存在的
   // 归属背书——那条只写了 _fetch.py 的复现正是这样报出 16 个的。
   const n = ARTIFACTS.filter((a) => sourceOf(a) !== 'snapshot' && !isEnvArtifact(a)).length;
-  const line = '◆ produced ' + n + ' file' + (n === 1 ? '' : 's') + ' — listed at the bottom';
+  // 「listed at the bottom」不再成立：清单默认收成一行摘要，点开才铺开
+  const line = '◆ produced ' + n + ' file' + (n === 1 ? '' : 's');
   // 一个都没有就别挂这行：那次跑出来的全是依赖目录（`pip install` 的副作用），
   // 「produced 0 files」既难看又没信息
   if (!n) {
@@ -5919,7 +6165,8 @@ function artRow(){
   // 「working…」过程卡，把交付行全塞进去——那张卡永远不折叠，屏幕上就剩一屏
   // 命令。产物清单属于结果，跟助手那句话并列。
   if (!ART_ROW){
-    ART_ROW = row('ok', line);
+    // dim 而不是 ok：这一行只是把「有几个文件」告诉你，绿色的 ✓ 留给真通过了的检查
+    ART_ROW = row('dim', line);
     return;
   }
   const c = ART_ROW.querySelector('.c');
@@ -5971,7 +6218,28 @@ function sourceOf(a){
 const ENV_PATH_RE = /(^|\/)(site-packages|dist-packages|node_modules)\/|(^|\/)pyvenv\.cfg$|(^|\/)__pycache__\/|(^|\/)[^/]*venv[^/]*\//i;
 
 function isEnvArtifact(a){
-  return ENV_PATH_RE.test(String((a && a.path) || '').replace(/^\.\//, ''));
+  const p = String((a && a.path) || '').replace(/^\.\//, '');
+  return ENV_PATH_RE.test(p) || JUNK_PATH_RE.test(p);
+}
+
+let DELIV_OPEN = false;
+try { DELIV_OPEN = localStorage.getItem('uh.delivOpen') === '1'; } catch {}
+
+/** 交付清单默认收成一行。一次跑出上千个文件时，这面墙会把答案和输入框一起顶走；
+    人先要回答的是「成了没、给了几个文件」，细节点开再看 —— DSH 的交付清单也是
+    先给一句摘要。 */
+function setDelivOpen(open){
+  DELIV_OPEN = !!open;
+  try { localStorage.setItem('uh.delivOpen', DELIV_OPEN ? '1' : '0'); } catch {}
+  const head = delivEl.querySelector('.dlhead');
+  const body = delivEl.querySelector('.dlbody');
+  if (head){
+    head.classList.toggle('open', DELIV_OPEN);
+    const car = head.querySelector('.dlcar');
+    if (car) car.textContent = DELIV_OPEN ? '▾' : '▸';
+  }
+  if (body) body.classList.toggle('hide', !DELIV_OPEN);
+  placeJump();
 }
 
 function renderDeliverables(items, verifications, showAll){
@@ -5980,71 +6248,96 @@ function renderDeliverables(items, verifications, showAll){
   // 合成一张的后果已经见过了：另一条会话做的课件算到了这次头上，还带着 ✓ 3/3。
   const own = items.filter((a) => sourceOf(a) !== 'snapshot' && !isEnvArtifact(a));
   const seen = items.filter((a) => sourceOf(a) === 'snapshot' && !isEnvArtifact(a));
-  items = own;
+  // 一个文件都没有就别挂这条：`0 files` 既难看又什么都没说
+  if (!own.length && !seen.length) return;
+
+  const head = document.createElement('button');
+  head.type = 'button';
+  head.className = 'dlhead' + (DELIV_OPEN ? ' open' : '');
+  head.innerHTML = '<span class="dlcar">' + (DELIV_OPEN ? '▾' : '▸') + '</span>';
+  head.onclick = () => setDelivOpen(!DELIV_OPEN);
+  delivEl.appendChild(head);
+  const mount = document.createElement('div');
+  mount.className = 'dlbody' + (DELIV_OPEN ? '' : ' hide');
+  delivEl.appendChild(mount);
+
   // 先按路径建索引：每行只查一次，不再对 6000 条从头扫
   const byPath = new Map();
   for (const v of verifications){
     if (!byPath.has(v.path)) byPath.set(v.path, []);
     byPath.get(v.path).push(v);
   }
-  const SHOW = showAll ? items.length : 12;
-  const shown = items.slice(0, SHOW);
-  for (const a of shown){
+
+  // 一行一个文件：勾号 + 路径 + 体积。以前是两行（路径一行、`1337 B · sha256=…`
+  // 一行），十六个文件就把面板撑成一面墙；哈希退进 title，要核对时点开右侧面板。
+  let okFiles = 0, badFiles = 0;
+  const SHOW = showAll ? own.length : 12;
+  for (const a of own.slice(0, SHOW)){
     const vs = byPath.get(a.path) || [];
     const passed = vs.filter(v => v.result === 'pass').length;
     const ok = vs.length > 0 && passed === vs.length;
+    if (vs.length) ok ? okFiles++ : badFiles++;
     const d = document.createElement('div');
-    d.className = 'art';
-    // 文件名一行、体积和哈希一行。以前全挤在一行里：窄窗口下这行会横向
-    // 溢出到对话栏外面（截图上那串 `419504 B sha256=2ee6a17f0…` 就是它），
-    // 哈希还被窗口边缘切掉一半——一行放不下的东西不该硬挤。
-    d.innerHTML = '<span class="badge ' + (ok?'g':'r') + '">' + (ok?'✓':'✗') + ' ' + passed + '/' + vs.length + '</span>'
-      + '<span class="artcol"><span class="n">' + esc(a.path) + '</span>'
-      + '<span class="meta">' + a.bytes + ' B · sha256=' + a.sha256.slice(0,12) + '</span></span>';
+    d.className = 'art' + (ok ? '' : ' no');
+    d.innerHTML = (vs.length
+        ? '<span class="badge ' + (ok ? 'g' : 'r') + '">' + (ok ? '✓' : '✗') + ' ' + passed + '/' + vs.length + '</span>'
+        : '<span class="badge">•</span>')
+      + '<span class="n">' + esc(a.path) + '</span>'
+      + '<span class="meta">' + a.bytes + ' B</span>';
     d.title = a.path + '\n' + a.bytes + ' B\nsha256 ' + a.sha256;
     // 点一下就在右侧并排看内容（和过程行同一套口子）
     d.onclick = () => { void openDiffPane(a.path) };
-    delivEl.appendChild(d);
+    mount.appendChild(d);
     for (const v of vs.filter(x => x.result !== 'pass')){
       const f = document.createElement('div');
       f.className = 'art';
-      f.innerHTML = '<span class="badge r">' + v.result + '</span><span class="n dim">' + esc(JSON.stringify(v.detail).slice(0,140)) + '</span>';
-      delivEl.appendChild(f);
+      f.innerHTML = '<span class="badge r">' + v.result + '</span><span class="n dim">'
+        + esc(JSON.stringify(v.detail).slice(0, 140)) + '</span>';
+      mount.appendChild(f);
     }
   }
   // 剩下的不能悄悄吞掉：写清还有多少，并给一个能展开的口子。
   // 用户看到 2000 个文件里的 12 个却没有任何提示，会以为「就这些」。
-  if (items.length > SHOW){
+  if (own.length > SHOW){
     const more = document.createElement('button');
     more.className = 'art more';
-    more.textContent = '+ ' + (items.length - SHOW) + ' more file' + (items.length - SHOW === 1 ? '' : 's');
+    more.textContent = '+ ' + (own.length - SHOW) + ' more file' + (own.length - SHOW === 1 ? '' : 's');
     more.onclick = () => renderDeliverables(items, verifications, true);
-    delivEl.appendChild(more);
+    mount.appendChild(more);
   }
 
   // 不属于这次会话的东西也列出来——它在工作区里，用户该看见；
   // 但不给勾号、不进计数：谁写的我们不知道，不知道就不说。
   if (seen.length){
-    const head = document.createElement('div');
-    head.className = 'art';
-    head.innerHTML = '<span class="n dim">also in the workspace (' + seen.length + ') — not written by this session</span>';
-    delivEl.appendChild(head);
+    const sep = document.createElement('div');
+    sep.className = 'art';
+    sep.innerHTML = '<span class="n dim">also in the workspace (' + seen.length + ') — not written by this session</span>';
+    mount.appendChild(sep);
     for (const a of seen.slice(0, showAll ? seen.length : 6)){
       const d = document.createElement('div');
       d.className = 'art';
-      d.innerHTML = '<span class="artcol"><span class="n dim">' + esc(a.path) + '</span>'
-        + '<span class="meta dim">' + a.bytes + ' B</span></span>';
+      d.innerHTML = '<span class="badge">•</span><span class="n dim">' + esc(a.path) + '</span>'
+        + '<span class="meta dim">' + a.bytes + ' B</span>';
       d.onclick = () => { void openDiffPane(a.path) };
-      delivEl.appendChild(d);
+      mount.appendChild(d);
     }
-    if (seen.length > 6 && !showAll) delivEl.appendChild((() => {
+    if (seen.length > 6 && !showAll) mount.appendChild((() => {
       const m = document.createElement('button');
       m.className = 'art more';
       m.textContent = '+ ' + (seen.length - 6) + ' more';
-      m.onclick = () => renderDeliverables(items.concat(seen), verifications, true);
+      m.onclick = () => renderDeliverables(own.concat(seen), verifications, true);
       return m;
     })());
   }
+
+  // 摘要行最后写：数量要等清单算完（勾号数、失败数、还有多少没展开）
+  const files = own.length + (seen.length ? seen.length : 0);
+  const checks = okFiles + badFiles ? ' · ' + okFiles + '/' + (okFiles + badFiles) + ' checks pass' : '';
+  head.innerHTML = '<span class="dlcar">' + (DELIV_OPEN ? '▾' : '▸') + '</span>'
+    + '<span class="dltxt">' + files + ' file' + (files === 1 ? '' : 's') + esc(checks)
+    + (seen.length ? esc(' · ' + seen.length + ' already there') : '') + '</span>'
+    + (badFiles ? '<span class="dlbad">' + badFiles + ' failed</span>' : '');
+  head.title = DELIV_OPEN ? 'Collapse the list' : 'Show every file this run produced';
 }
 
 /**
@@ -6059,6 +6352,7 @@ function attach(id, opts){
   if (o.clear !== false){
     logEl.innerHTML = '';
     delivEl.innerHTML = '';
+    resetPlan();
     started = Date.now();
     firstTs = 0;
     runGrp = null;
@@ -6120,6 +6414,8 @@ async function openSession(id){
   if (detail.error){ row('bad', 'ERROR: ' + detail.error); return; }
   logEl.innerHTML = '';
   delivEl.innerHTML = '';
+  // 换会话先清计划：这条会话的回放里没有 plan/updated 时，不该留着上一条的清单
+  resetPlan();
   runGrp = null;
   sawText = false;
   $('#sid').textContent = id;
