@@ -1,0 +1,42 @@
+/** worker 的公共形状：claude 与 codex 共用一套，界面和事件才不用记两套词汇 */
+
+export interface WorkerEvent {
+  type: 'init' | 'text' | 'tool_use' | 'tool_result' | 'result'
+  /** 文本增量（type=text） */
+  text?: string
+  /** 工具名（tool_use / tool_result） */
+  tool?: string
+  /** 一句话摘要：工具参数或结果，截断到 200 字 */
+  summary?: string
+  ok?: boolean
+}
+
+export interface WorkerResult {
+  ok: boolean
+  text: string
+  sessionId?: string
+  model?: string
+  turns?: number
+  usage?: { input: number; output: number; total: number }
+  costUsd?: number
+  durationMs: number
+  /** 失败原因（已翻成人话）；ok=true 时没有 */
+  error?: string
+  stderrTail?: string
+}
+
+export interface WorkerRunOptions {
+  task: string
+  cwd: string
+  model?: string
+  timeoutMs?: number
+  signal?: AbortSignal
+  onEvent?: (e: WorkerEvent) => void
+}
+
+/** 探针缓存：键带上 PATH / bin 覆盖，换了环境必须重新探 */
+export const probeCache = new Map<string, { available: boolean; version?: string; why?: string }>()
+
+export function resetWorkerProbeCache(): void {
+  probeCache.clear()
+}

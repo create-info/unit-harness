@@ -99,8 +99,23 @@ native agent 有一个工具 `call_agent`，把一段活交给本机装好的 cl
 屏幕上就成了「claude · 交给 claude」。
 注意 `tool/output` 由 agent loop 统一补，别在工具里再发一条——两条在界面上读起来就是调了两次。
 
+## 已接的两家
+
+| worker | 取值 | 事件 | 注意 |
+|---|---|---|---|
+| `claude` | `--output-format stream-json --permission-mode acceptEdits` | `system(init) / assistant / user(tool_result) / result` | 未登录时退出码是 0，只能从 result 文本里认 |
+| `codex` | `exec --json -s workspace-write --config approval_policy="never"` | `thread.started / turn.* / item.*` | 非交互下等审批等于等死；没登录会一直 `Reconnecting…` 到超时 |
+
+codex 的三条专门处理（都是真机跑出来的）：
+
+- `-o/--output-last-message` 落一份最终消息文件，拿它当权威全文——事件里的
+  `agent_message` 可能分片成多条
+- 连续 3 次 `Reconnecting…` 直接判 `E_WORKER_NETWORK`：否则要等到超时（实测 90s 才
+  出第一条，15 分钟才结束），用户看到的是“超时”，真相在那几行重连里
+- `thread_id` 记进 `agent/finished.session_id`，以后续话要它
+
 ## 还没做
 
-- codex / dsh 的 worker 适配（同一个 `runWorker` 分发口，按 `--output-format stream-json` 对齐）
+- dsh 的 worker 适配（同一个 `runWorker` 分发口）
 - `role: 'worker'` 的 backend 声明（目前 worker 走工具，不走 backend）
 - pty 托管模式（抓屏幕的 agent 只能托管，不能指挥）

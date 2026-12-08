@@ -1,0 +1,48 @@
+#!/usr/bin/env node
+/**
+ * 假的 `codex`：事件形状照 codex-rs/exec/src/exec_events.rs（真源码核对过）：
+ *   thread.started / turn.started / item.started / item.completed / turn.completed
+ * item 的 type 是 snake_case：agent_message / command_execution / file_change …
+ *
+ * 模式（env FAKE_CODEX_MODE）：ok | notlogged | fail | slow
+ */
+import { writeFileSync } from 'node:fs'
+
+const argv = process.argv.slice(2)
+
+if (argv.includes('--version')) {
+  process.stdout.write('codex-cli 0.174.0 [fake]\n')
+  process.exit(0)
+}
+
+const mode = process.env.FAKE_CODEX_MODE || 'ok'
+const outIdx = Math.max(argv.indexOf('-o'), argv.indexOf('--output-last-message'))
+const lastPath = outIdx > 0 ? argv[outIdx + 1] : undefined
+const emit = (o) => process.stdout.write(JSON.stringify(o) + '\n')
+
+if (mode === 'notlogged') {
+  process.stderr.write('Not logged in. Run `codex login` first.\n')
+  process.exit(1)
+}
+if (mode === 'fail') {
+  emit({ type: 'thread.started', thread_id: 'fake-thread' })
+  emit({ type: 'turn.started' })
+  emit({ type: 'error', message: 'stream disconnected before completion' })
+  emit({ type: 'turn.failed', error: { message: 'stream disconnected before completion' } })
+  process.exit(0)
+}
+
+emit({ type: 'thread.started', thread_id: 'fake-thread-1234' })
+emit({ type: 'turn.started' })
+
+emit({ type: 'item.started', item: { id: 'item_1', type: 'command_execution', command: 'sh -c "echo hi > made-by-codex.txt"', aggregated_output: '', status: 'in_progress' } })
+if (mode === 'ok') writeFileSync('made-by-codex.txt', 'written by codex\n')
+emit({ type: 'item.completed', item: { id: 'item_1', type: 'command_execution', command: 'sh -c "echo hi > made-by-codex.txt"', aggregated_output: '', exit_code: 0, status: 'completed' } })
+
+emit({ type: 'item.completed', item: { id: 'item_2', type: 'file_change', changes: [{ path: 'made-by-codex.txt', kind: 'add' }], status: 'completed' } })
+emit({ type: 'item.completed', item: { id: 'item_3', type: 'agent_message', text: 'done: created made-by-codex.txt' } })
+emit({ type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 40, cache_write_input_tokens: 0, output_tokens: 20, reasoning_output_tokens: 5 } })
+
+if (lastPath) writeFileSync(lastPath, 'done: created made-by-codex.txt\n')
+if (mode === 'slow') setTimeout(() => process.exit(0), 5000)
+else process.exit(0)

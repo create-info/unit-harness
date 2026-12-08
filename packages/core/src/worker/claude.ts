@@ -12,48 +12,8 @@
  * 这里只做协议翻译和生命周期，不做“更聪明的编排”——那是 native loop 的事。
  */
 import { spawn } from 'node:child_process'
-
-export interface WorkerEvent {
-  type: 'init' | 'text' | 'tool_use' | 'tool_result' | 'result'
-  /** 文本增量（type=text） */
-  text?: string
-  /** 工具名（tool_use / tool_result） */
-  tool?: string
-  /** 一句话摘要：工具参数或结果，截断到 200 字 */
-  summary?: string
-  ok?: boolean
-}
-
-export interface WorkerResult {
-  ok: boolean
-  text: string
-  sessionId?: string
-  model?: string
-  turns?: number
-  usage?: { input: number; output: number; total: number }
-  costUsd?: number
-  durationMs: number
-  /** 失败原因（已翻成人话）；ok=true 时没有 */
-  error?: string
-  stderrTail?: string
-}
-
-export interface WorkerRunOptions {
-  task: string
-  cwd: string
-  model?: string
-  timeoutMs?: number
-  signal?: AbortSignal
-  onEvent?: (e: WorkerEvent) => void
-}
-
-/** 进程内探针缓存：每次 run 都 fork 一次 `claude --version` 太贵 */
-const probeCache = new Map<string, { available: boolean; version?: string; why?: string }>()
-
-/** 测试用：换了 PATH 之后必须能重新探 */
-export function resetWorkerProbeCache(): void {
-  probeCache.clear()
-}
+import { probeCache } from './types.ts'
+import type { WorkerEvent, WorkerResult, WorkerRunOptions } from './types.ts'
 
 function claudeBin(): string {
   return process.env.UH_CLAUDE_BIN || 'claude'
@@ -304,26 +264,4 @@ export async function runClaudeWorker(o: WorkerRunOptions): Promise<WorkerResult
       })
     })
   })
-}
-
-/** 当前可用的 worker（探针结果），键是给模型看的名字 */
-export async function availableWorkers(): Promise<Array<{ name: string; version?: string }>> {
-  const out: Array<{ name: string; version?: string }> = []
-  if (process.env.UH_WORKERS === 'none') return out
-  const c = await probeClaude()
-  if (c.available) out.push({ name: 'claude', ...(c.version ? { version: c.version } : {}) })
-  return out
-}
-
-export async function runWorker(
-  name: string,
-  o: WorkerRunOptions,
-): Promise<WorkerResult> {
-  if (name === 'claude') return runClaudeWorker(o)
-  return {
-    ok: false,
-    text: '',
-    durationMs: 0,
-    error: `E_WORKER_UNKNOWN: 不认识的 worker "${name}"（目前支持 claude）`,
-  }
 }

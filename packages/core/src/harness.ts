@@ -39,7 +39,8 @@ import type { EventSource, SessionKind } from './evidence/kinds.ts'
 import { createHash } from 'node:crypto'
 import { buildLandlockArgv, findLandlockHelper } from './sandbox/landlock.ts'
 import { loadBackend, NATIVE_CAPS } from './backend/load.ts'
-import { availableWorkers, runWorker } from './worker/claude.ts'
+import { availableWorkers, runWorker, describeWorkers } from './worker/index.ts'
+import type { WorkerInfo } from './worker/index.ts'
 import type { AgentBackend, BackendBridge, BackendCaps, BackendResult } from './backend/types.ts'
 import type { LandlockHelper } from './sandbox/landlock.ts'
 import { findBwrap, buildBwrapArgv } from './sandbox/bwrap.ts'
@@ -226,8 +227,8 @@ export class Harness {
   private readonly toolRegistry = new Map<string, ToolDefinition>()
   private readonly hookRegistry: HookRegistration[] = []
   private readonly services = new Map<string, unknown>()
-  /** 本机可用的 worker（claude 等）。start() 时探一次，工具表按它决定加不加 call_agent */
-  private workerList: Array<{ name: string; version?: string }> = []
+  /** 本机可用的 worker（claude / codex）。start() 时探一次，工具表按它决定加不加 call_agent */
+  private workerList: WorkerInfo[] = []
   /** 这一轮是哪个 backend 在跑。默认 native；runTask 结束时复位 */
   private backendId = 'native'
   private backendCaps: BackendCaps = NATIVE_CAPS
@@ -1215,12 +1216,12 @@ export class Harness {
     const workerTools: ToolDefinition[] = this.workerList.length === 0 ? [] : [{
       name: 'call_agent',
       description:
-        'Hand a well-scoped piece of work to another coding agent running on this machine ' +
-        `(installed: ${this.workerList.map((w) => w.name).join(', ')}). It runs as its own process in a ` +
-        'directory you name, with its own tools and its own permissions — uh cannot approve or block ' +
-        'what it does, and it does not see this conversation. Use it for work that is big, independent ' +
-        'and verifiable (refactor a module, write the tests for a spec, port a file), then check its ' +
-        'result yourself. Always tell it exactly what "done" looks like and where to write.',
+        'Hand a well-scoped piece of work to another coding agent running on this machine. ' +
+        `Available: ${describeWorkers(this.workerList)}. It runs as its own process in a directory you ` +
+        'name, with its own tools and its own permissions — uh cannot approve or block what it does, and ' +
+        'it does not see this conversation. Use it for work that is big, independent and verifiable ' +
+        '(refactor a module, write the tests for a spec, port a file), then check its result yourself. ' +
+        'Always tell it exactly what "done" looks like and where to write.',
       schema: {
         type: 'object',
         properties: {
@@ -1753,7 +1754,10 @@ export class Harness {
     const known = this.workerList.find((w) => w.name === agent)
     if (!known) {
       const names = this.workerList.map((w) => w.name).join(', ')
-      return { content: `no worker named "${agent}". installed: ${names || '(none)'}` }
+      return {
+        content: `no worker named "${agent}". installed: ${names || '(none)'} ` +
+          '— use one of those, or do the work yourself.',
+      }
     }
 
     const relDir = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : '.'
