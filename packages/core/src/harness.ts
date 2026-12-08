@@ -2108,6 +2108,9 @@ export class Harness {
           duration_ms: v.durationMs ?? 0,
           timed_out: v.timedOut === true,
           worker: req.tag,
+          // 分支名：合并闸门要按分支查“这棵树验过没有”，
+          // 只有 worker tag 的话，两棵树里哪棵过的分不清
+          ...(req.worktree ? { branch: req.worktree.branch } : {}),
         }, 'environment', spawned?.id ?? null)
       }
     }

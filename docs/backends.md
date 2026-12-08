@@ -160,6 +160,21 @@ worker 说「改好了」是自述。能收的证据只有两样：盘上的 dif
 失败时模型拿到的不只是 `exit 1`，还有输出尾巴和一句「这不算完成：代码在盘上，
 但测试没过」。不写这句，它就会跟用户说「改好了」。
 
+## 合并：闸门先于 git
+
+`POST /api/worker-merge`，界面上是分支面板头部的「合并」。顺序不能反：
+
+1. **测试没过 → 不许合**（按分支查 `verification/ran`）。少了这一条，看 diff 和跑测试
+   都只是装饰：谁都能把一棵红的树并进主分支。
+2. **主工作区必须干净**（`git status --porcelain`，放过 `.uh/`）。合并是无人值守的，
+   不该把用户正写的东西卷进冲突解决。
+3. worker 的改动是**未提交**的：先在它那棵树上 `git add -A` + commit（作者写
+   `uh worker <uh@localhost>`，不借用用户的 git 身份）。
+4. `git merge --no-ff`；冲突就 `git merge --abort`，主分支与那棵树都保持原样，
+   报告冲突文件名——要不要解决、怎么解决是人的决定。
+5. 合完清场：删树、删分支，记一条 `worker/merged {branch, commit, target, verified}`。
+   分支已经进了历史，留着只会积灰；sha 在日志里，要追溯还在。
+
 ## 丢掉一个 worker
 
 界面上打开一个 worker 的分支 → 头部「丢弃这棵树」→ `POST /api/worker-discard`。

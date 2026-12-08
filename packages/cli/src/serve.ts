@@ -1352,6 +1352,133 @@ export async function startServer(opts: ServeOptions = {}): Promise<{
     }
 
     /**
+     * 把一个 worker 的分支并进当前分支。
+     *
+     * 这一下是不可逆的（改动进了主分支的历史），所以先过闸门再过 git：
+     *  1. **测试没过就不许合**（verification/ran 按分支查）——「可托付」的最后一道
+     *     就是这一条，少了它前面看 diff、跑测试全变成装饰；
+     *  2. **主工作区必须干净**：有未提交改动时合并会把这堆东西卷进冲突解决，
+     *     用户手头正在写的东西不该被无人值守的操作碰到；
+     *  3. **冲突就 abort**：让分支保持原样，报告哪几个文件冲突，人去决定。
+     *
+     * 合完就把树删掉、分支删掉：它已经并进主分支了，留着只会积灰。合并本身
+     * 记一条 worker/merged，带 commit sha——历史里还找得回来。
+     */
+    if (req.method === 'POST' && url.pathname === '/api/worker-merge') {
+      let body: { session?: unknown; branch?: unknown } = {}
+      try { body = JSON.parse((await readBody(req)) || '{}') as typeof body } catch { /* 空体 */ }
+      const sessionId = String(body.session ?? '')
+      const branch = String(body.branch ?? '')
+      if (!sessionId || !branch) { json(res, 400, { error: 'session and branch are required' }); return }
+      if (!/^uh\/[A-Za-z0-9._\-\/]+$/.test(branch) || branch.includes('..')) {
+        json(res, 400, { error: 'not a worker branch name' }); return
+      }
+      try {
+        const store = new EventStore()
+        const ws = store.get(sessionId)?.workspace ?? ''
+        if (!ws || !existsSync(ws)) { json(res, 404, { error: 'no such session workspace' }); return }
+
+        const gitAt = (dir: string, args: string[]): string =>
+          execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 })
+        const gitTry = (dir: string, args: string[]): { ok: boolean; out: string } => {
+          try { return { ok: true, out: gitAt(dir, args) } } catch (e) {
+            const err = e as { stderr?: Buffer | string; stdout?: Buffer | string; message?: string }
+            return { ok: false, out: String(err.stderr ?? err.stdout ?? err.message ?? '') }
+          }
+        }
+
+        // 1) 找树
+        let wtDir = ''
+        for (const b of gitAt(ws, ['worktree', 'list', '--porcelain']).split('\n\n')) {
+          const p = /^worktree (.+)$/m.exec(b)
+          const r = /^branch refs\/heads\/(.+)$/m.exec(b)
+          if (p && r && r[1] === branch) { wtDir = p[1] ?? ''; break }
+        }
+        if (!wtDir) { json(res, 409, { error: `没找到「${branch}」的树——可能已经合并或删掉了。` }); return }
+        if (pathMod.resolve(wtDir) === pathMod.resolve(ws)) {
+          json(res, 409, { error: '这是当前工作区本身，不是 worker 的树。' }); return
+        }
+
+        // 2) 闸门：这棵树验过没有、过没过
+        let verified: { ok?: boolean; command?: string; exit_code?: number | null } | undefined
+        for (const e of store.read(sessionId)) {
+          const p = e.payload as Record<string, unknown>
+          if (e.kind === 'verification/ran' && p.branch === branch) {
+            verified = { ok: p.ok === true, command: String(p.command ?? ''), exit_code: (p.exit_code as number | null) ?? null }
+          }
+        }
+        if (verified && verified.ok === false) {
+          json(res, 409, {
+            error: `测试没过（${verified.command} · exit ${verified.exit_code ?? '?'}），不能合并。` +
+              '要么让它修好，要么把这棵树丢掉——没有第三种。',
+            gate: 'tests',
+          })
+          return
+        }
+
+        // 3) 主工作区必须干净：合并是无人值守的，不能把用户手里的东西卷进来
+        const dirty = gitAt(ws, ['status', '--porcelain']).split('\n').map((l) => l.trim()).filter(Boolean)
+        const dirtyReal = dirty.filter((l) => !/^\?\? \.uh\//.test(l))
+        if (dirtyReal.length) {
+          json(res, 409, {
+            error: '主工作区有未提交的改动，先提交或 stash 再合并——否则合并会把这些改动卷进冲突里。',
+            gate: 'dirty',
+            files: dirtyReal.slice(0, 5),
+          })
+          return
+        }
+
+        // 4) worker 的改动是未提交的：先在本分支上落一个 commit
+        gitTry(wtDir, ['add', '-A'])
+        const hasStaged = gitTry(wtDir, ['diff', '--cached', '--quiet']).ok === false
+        if (hasStaged) {
+          const c = gitTry(wtDir, [
+            '-c', 'user.name=uh worker', '-c', 'user.email=uh@localhost',
+            'commit', '-q', '-m', `uh: ${branch}`,
+          ])
+          if (!c.ok) { json(res, 409, { error: '提交 worker 的改动失败：' + c.out.slice(0, 300) }); return }
+        }
+
+        // 5) 合并到当前分支；冲突就 abort，让树保持原样
+        const target = gitAt(ws, ['rev-parse', '--abbrev-ref', 'HEAD']).trim()
+        const merged = gitTry(ws, ['merge', '--no-ff', branch, '-m', `Merge worker branch ${branch}`])
+        if (!merged.ok) {
+          const conflicted = gitTry(ws, ['diff', '--name-only', '--diff-filter=U']).out.split('\n').filter(Boolean)
+          gitTry(ws, ['merge', '--abort'])
+          json(res, 409, {
+            error: '合并冲突，已经撤回（主分支和这棵树都没动）。' +
+              (conflicted.length ? `冲突文件：${conflicted.slice(0, 5).join(', ')}` : ''),
+            gate: 'conflict',
+            files: conflicted.slice(0, 10),
+          })
+          return
+        }
+        const commit = gitAt(ws, ['rev-parse', 'HEAD']).trim()
+
+        // 6) 合完清场：树和分支都没有存在的理由了
+        gitTry(ws, ['worktree', 'remove', '--force', wtDir])
+        const branchDeleted = gitTry(ws, ['branch', '-D', branch]).ok
+
+        try {
+          store.reopen(sessionId)
+          store.append(sessionId, 'worker/merged', {
+            branch, commit, target, branch_deleted: branchDeleted, verified: verified?.ok === true,
+          }, { source: 'user' })
+          store.end(sessionId, 'running')
+        } catch { /* 记不上不影响已经落地的合并 */ }
+
+        json(res, 200, {
+          ok: true, branch, target, commit,
+          verified: verified?.ok === true,
+          branchDeleted,
+        })
+      } catch (err) {
+        json(res, 500, { error: err instanceof Error ? err.message : String(err) })
+      }
+      return
+    }
+
+    /**
      * 丢掉一个 worker：删树 + 删分支。
      *
      * 这是**破坏性**动作，所以三道闸：只认 `uh/` 分支名、只删 worktree 列表里

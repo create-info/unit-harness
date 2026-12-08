@@ -37,6 +37,8 @@ export const SESSION_KINDS = [
   'agent/spawned', 'agent/finished',
   // 人把一棵 worker 的树丢了：不记下来，事后没人知道那些分支为什么没了
   'worker/discarded',
+  // 合并也是事实：哪个分支、合成了哪个 commit、原来几棵树里少了哪一棵
+  'worker/merged',
   'protocol/received', 'protocol/sent',
   'error',
 ] as const
@@ -63,6 +65,7 @@ const REQUIRED: Partial<Record<SessionKind, string[]>> = {
   'artifact/emitted': ['path', 'sha256', 'source'],
   'plan/updated': ['steps'],
   'worker/discarded': ['branch'],
+  'worker/merged': ['branch', 'commit'],
   'error': ['message'],
   'llm/request': ['model'],
   'llm/response': ['model', 'usage'],

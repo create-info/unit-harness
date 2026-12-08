@@ -1062,6 +1062,7 @@
         <span class="dpfile" id="dpFile"></span>
         <span class="dpstat" id="dpStat"></span>
         <button class="dpmode" id="dpMode" title="在文件原文和本次改动之间切换">显示更改</button>
+        <button class="dpmode" id="dpMerge" title="把这个分支并进当前分支" style="display:none">合并</button>
         <button class="dpmode" id="dpDiscard" title="丢掉这个 worker：删掉它的树和分支" style="display:none">丢弃这棵树</button>
         <button class="dpopen" id="dpOpen" title="Open this file in an editor">↗ open</button>
         <button class="dpclose" id="dpClose" title="Close (Esc)">✕</button>
@@ -5029,6 +5030,8 @@ async function openDiffPane(path, seq){
   if (op) op.style.display = '';
   const dc = $('#dpDiscard');
   if (dc) dc.style.display = 'none';
+  const mg = $('#dpMerge');
+  if (mg) mg.style.display = 'none';
   $('#dpFile').textContent = crumbOf(path);
   $('#dpFile').title = path;
   $('#dpStat').textContent = '';
@@ -5060,6 +5063,8 @@ async function openBranchDiff(branch){
   if (op) op.style.display = 'none';
   const dc = $('#dpDiscard');
   if (dc) dc.style.display = '';
+  const mg = $('#dpMerge');
+  if (mg){ mg.style.display = ''; mg.disabled = false; mg.textContent = '合并'; }
   $('#dpFile').textContent = DP_BRANCH;
   $('#dpFile').title = DP_BRANCH + ' — 这个 worker 的全部改动';
   $('#dpStat').textContent = 'loading…';
@@ -5365,6 +5370,49 @@ $('#dpOpen')?.addEventListener('click', async () => {
   }
   setTimeout(() => { btn.textContent = was; btn.disabled = false; }, 2500);
 });
+/**
+ * 合并一个 worker 的分支。
+ *
+ * 闸门在服务端（测试没过 / 主工作区脏 / 冲突都拒），这里只负责把「为什么拒」
+ * 原样摆到按钮上：把 409 变成一句「失败」等于让人自己去看日志。
+ */
+$('#dpMerge')?.addEventListener('click', async () => {
+  const branch = DP_BRANCH;
+  if (!branch || !CURRENT_SID) return;
+  const btn = $('#dpMerge');
+  if (!confirm('把 ' + branch + ' 并进当前分支？\n\n合完这棵树和分支会一起删掉；冲突会自动撤回。')) return;
+  btn.disabled = true;
+  const was = btn.textContent;
+  btn.textContent = '合并中…';
+  try {
+    const r = await fetch('/api/worker-merge', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ session: CURRENT_SID, branch }),
+    }).then((x) => x.json());
+    if (!r.ok){
+      btn.textContent = '✕ ' + String(r.error || '失败').slice(0, 60);
+      btn.title = String(r.error || '');
+      setTimeout(() => { btn.textContent = was; btn.disabled = false; btn.title = ''; }, 6000);
+      return;
+    }
+    const row = WORKER_ROWS.get(branch);
+    if (row){
+      row.classList.remove('expandable');
+      row.onclick = null;
+      row.title = '';
+      const mark = row.querySelector('.okmark');
+      if (mark) mark.textContent = ' · 已合并';
+      else row.querySelector('.c').insertAdjacentHTML('beforeend', ' <span class="okmark">· 已合并</span>');
+    }
+    WORKER_ROWS.delete(branch);
+    closeDiffPane();
+  } catch (e) {
+    btn.textContent = '✕ ' + String(e.message || e).slice(0, 40);
+    setTimeout(() => { btn.textContent = was; btn.disabled = false; }, 4000);
+  }
+});
+
 /**
  * 丢掉一个 worker 的树。
  *
