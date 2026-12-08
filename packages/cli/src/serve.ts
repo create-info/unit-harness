@@ -1352,6 +1352,71 @@ export async function startServer(opts: ServeOptions = {}): Promise<{
     }
 
     /**
+     * 丢掉一个 worker：删树 + 删分支。
+     *
+     * 这是**破坏性**动作，所以三道闸：只认 `uh/` 分支名、只删 worktree 列表里
+     * 真正存在的那棵、绝不碰当前工作区。删之前把改动文件数记进日志——分支没了
+     * 之后，日志是唯一还知道「这里原本有什么」的地方。
+     */
+    if (req.method === 'POST' && url.pathname === '/api/worker-discard') {
+      let body: { session?: unknown; branch?: unknown } = {}
+      try { body = JSON.parse((await readBody(req)) || '{}') as typeof body } catch { /* 空体当空对象 */ }
+      const sessionId = String(body.session ?? '')
+      const branch = String(body.branch ?? '')
+      if (!sessionId || !branch) { json(res, 400, { error: 'session and branch are required' }); return }
+      if (!/^uh\/[A-Za-z0-9._\-\/]+$/.test(branch) || branch.includes('..')) {
+        json(res, 400, { error: 'not a worker branch name' }); return
+      }
+      try {
+        const store = new EventStore()
+        const ws = store.get(sessionId)?.workspace ?? ''
+        if (!ws || !existsSync(ws)) { json(res, 404, { error: 'no such session workspace' }); return }
+
+        const gitAt = (dir: string, args: string[]): string =>
+          execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 })
+
+        let wtDir = ''
+        try {
+          for (const b of gitAt(ws, ['worktree', 'list', '--porcelain']).split('\n\n')) {
+            const p = /^worktree (.+)$/m.exec(b)
+            const r = /^branch refs\/heads\/(.+)$/m.exec(b)
+            if (p && r && r[1] === branch) { wtDir = p[1] ?? ''; break }
+          }
+        } catch { /* 没有 worktree 列表 */ }
+
+        if (!wtDir) {
+          json(res, 409, { error: `没找到「${branch}」对应的树——它可能已经删了，或者已经被合并进主分支。` })
+          return
+        }
+        if (pathMod.resolve(wtDir) === pathMod.resolve(ws)) {
+          json(res, 409, { error: '这是当前工作区本身，不是 worker 的树，不能从这里删。' }); return
+        }
+
+        let changed = 0
+        try { changed = gitAt(wtDir, ['status', '--porcelain']).split('\n').filter(Boolean).length } catch { /* 数不出来也照删 */ }
+
+        try {
+          gitAt(ws, ['worktree', 'remove', '--force', wtDir])
+        } catch (err) {
+          json(res, 409, { error: '删树失败：' + (err instanceof Error ? err.message : String(err)).slice(0, 300) }); return
+        }
+        let deleted = true
+        try { gitAt(ws, ['branch', '-D', branch]) } catch { deleted = false }
+
+        try {
+          store.reopen(sessionId)
+          store.append(sessionId, 'worker/discarded', { branch, path: wtDir, changed, branch_deleted: deleted }, { source: 'user' })
+          store.end(sessionId, 'running')
+        } catch { /* 日志记不上不影响已经删掉的树 */ }
+
+        json(res, 200, { ok: true, branch, removed: wtDir, changed, branchDeleted: deleted })
+      } catch (err) {
+        json(res, 500, { error: err instanceof Error ? err.message : String(err) })
+      }
+      return
+    }
+
+    /**
      * 一个 worker 那棵树里的改动。
      *
      * 走 git 而不是工作区快照：worker 跑在 `.uh/worktrees/<...>` 里，那些文件

@@ -1062,6 +1062,7 @@
         <span class="dpfile" id="dpFile"></span>
         <span class="dpstat" id="dpStat"></span>
         <button class="dpmode" id="dpMode" title="在文件原文和本次改动之间切换">显示更改</button>
+        <button class="dpmode" id="dpDiscard" title="丢掉这个 worker：删掉它的树和分支" style="display:none">丢弃这棵树</button>
         <button class="dpopen" id="dpOpen" title="Open this file in an editor">↗ open</button>
         <button class="dpclose" id="dpClose" title="Close (Esc)">✕</button>
       </div>
@@ -5026,6 +5027,8 @@ async function openDiffPane(path, seq){
   if (mb){ mb.textContent = '显示更改'; mb.disabled = false; mb.classList.remove('on'); }
   const op = $('#dpOpen');
   if (op) op.style.display = '';
+  const dc = $('#dpDiscard');
+  if (dc) dc.style.display = 'none';
   $('#dpFile').textContent = crumbOf(path);
   $('#dpFile').title = path;
   $('#dpStat').textContent = '';
@@ -5042,6 +5045,8 @@ async function openDiffPane(path, seq){
  * 干了什么」，不是一个一个点开。分支 = 它这次的全部。
  */
 let DP_BRANCH = '';
+/** 分支名 → 对话里那一行。丢弃成功后要把它标成「已丢弃」，否则界面还在说「看改动」 */
+const WORKER_ROWS = new Map();
 
 async function openBranchDiff(branch){
   const pane = $('#diffPane');
@@ -5053,6 +5058,8 @@ async function openBranchDiff(branch){
   // 分支模式没有“当前文件”，编辑器按钮留着只会点了没反应
   const op = $('#dpOpen');
   if (op) op.style.display = 'none';
+  const dc = $('#dpDiscard');
+  if (dc) dc.style.display = '';
   $('#dpFile').textContent = DP_BRANCH;
   $('#dpFile').title = DP_BRANCH + ' — 这个 worker 的全部改动';
   $('#dpStat').textContent = 'loading…';
@@ -5358,6 +5365,48 @@ $('#dpOpen')?.addEventListener('click', async () => {
   }
   setTimeout(() => { btn.textContent = was; btn.disabled = false; }, 2500);
 });
+/**
+ * 丢掉一个 worker 的树。
+ *
+ * 破坏性动作，所以先问一次，并说清会丢什么（几个文件的改动）；成功后把那行
+ * 标成「已丢弃」——不标的话，屏幕上还挂着一个「看改动 ›」，点开报 409，
+ * 用户会以为是坏了。
+ */
+$('#dpDiscard')?.addEventListener('click', async () => {
+  const branch = DP_BRANCH;
+  if (!branch || !CURRENT_SID) return;
+  const btn = $('#dpDiscard');
+  if (!confirm('丢掉 ' + branch + ' 这棵树？\n\n它里面的改动（还没有并入主分支）会一起没掉。')) return;
+  btn.disabled = true;
+  const was = btn.textContent;
+  btn.textContent = '丢弃中…';
+  try {
+    const r = await fetch('/api/worker-discard', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ session: CURRENT_SID, branch }),
+    }).then((x) => x.json());
+    if (!r.ok) { btn.textContent = '✕ ' + String(r.error || '失败'); }
+    else {
+      const row = WORKER_ROWS.get(branch);
+      if (row){
+        row.classList.remove('expandable');
+        row.onclick = null;
+        row.title = '';
+        const mark = row.querySelector('.okmark');
+        if (mark) mark.textContent = ' · 已丢弃';
+        else row.querySelector('.c').insertAdjacentHTML('beforeend', ' <span class="okmark">· 已丢弃</span>');
+      }
+      WORKER_ROWS.delete(branch);
+      closeDiffPane();
+      return;
+    }
+  } catch (e) {
+    btn.textContent = '✕ ' + String(e.message || e);
+  }
+  setTimeout(() => { btn.textContent = was; btn.disabled = false; }, 2500);
+});
+
 // Esc 的处理集中在文件末尾那个分层 handler 里（关面板 → 收弹窗 → 打断运行）。
 // 这里再挂一个就会「关掉 diff 的同时把正在跑的活也停了」。
 
@@ -6018,6 +6067,7 @@ function render(kind, p){
         line.classList.add('expandable');
         line.title = String(p.branch) + ' — 点开看这个 worker 的全部改动';
         line.onclick = () => openBranchDiff(String(p.branch));
+        WORKER_ROWS.set(String(p.branch), line);
       }
       break;
     }

@@ -33,6 +33,8 @@ export const SESSION_KINDS = [
   'hook/execution',
   'scope/forked', 'scope/disposed',
   'agent/spawned', 'agent/finished',
+  // 人把一棵 worker 的树丢了：不记下来，事后没人知道那些分支为什么没了
+  'worker/discarded',
   'protocol/received', 'protocol/sent',
   'error',
 ] as const
@@ -57,6 +59,7 @@ const REQUIRED: Partial<Record<SessionKind, string[]>> = {
   'hook/execution': ['hook_name', 'event', 'decision'],
   'artifact/emitted': ['path', 'sha256', 'source'],
   'plan/updated': ['steps'],
+  'worker/discarded': ['branch'],
   'error': ['message'],
   'llm/request': ['model'],
   'llm/response': ['model', 'usage'],
