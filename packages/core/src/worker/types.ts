@@ -1,8 +1,9 @@
 /** worker 的公共形状：claude 与 codex 共用一套，界面和事件才不用记两套词汇 */
 
 export interface WorkerEvent {
-  type: 'init' | 'text' | 'tool_use' | 'tool_result' | 'result'
-  /** 文本增量（type=text） */
+  /** thinking 只有 dsh 这类会单独发推理块的 CLI 才给；别家不发就是不发，不编 */
+  type: 'init' | 'text' | 'thinking' | 'tool_use' | 'tool_result' | 'result'
+  /** 文本增量（type=text / thinking） */
   text?: string
   /** 工具名（tool_use / tool_result） */
   tool?: string

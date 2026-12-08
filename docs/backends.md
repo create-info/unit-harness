@@ -105,6 +105,7 @@ native agent 有一个工具 `call_agent`，把一段活交给本机装好的 cl
 |---|---|---|---|
 | `claude` | `--output-format stream-json --permission-mode acceptEdits` | `system(init) / assistant / user(tool_result) / result` | 未登录时退出码是 0，只能从 result 文本里认 |
 | `codex` | `exec --json -s workspace-write --config approval_policy="never"` | `thread.started / turn.* / item.*` | 非交互下等审批等于等死；没登录会一直 `Reconnecting…` 到超时 |
+| `dsh` | `--profile headless --json --permission-mode workspace-write --approval-policy never` | `session / status / thinking / text / tool_call / tool_result / final` | **失败也退 0**：原因在 `turn_end`/`final` 的 `reason.error` 里，只看退出码会把「没 key」记成「干完了」 |
 
 codex 的三条专门处理（都是真机跑出来的）：
 
@@ -173,9 +174,21 @@ worker 说「改好了」是自述。能收的证据只有两样：盘上的 dif
 删树成功后那行标成「已丢弃」并摘掉点击。不标的话屏幕上还挂着「看改动 ›」，
 点开报 409，用户会以为坏了。
 
+## dsh 的两条专门处理
+
+- **退出码不可信**：`MISSING_CREDENTIAL` 时它把原因写进 `final.reason.error` 并正常退出，
+  适配器按 `reason.kind === 'error'` 判失败，`code` 里带 `MISSING_CREDENTIAL` 就翻成
+  `E_WORKER_AUTH`（提示 export DEEPSEEK_API_KEY）。只看 exit code 会把「没 key」记成
+  「干完了但什么都没改」——这是 dsh 和 claude 最像、也最容易踩的一处
+- **`--json` 是 NDJSON 且已提交**：`text` 片段可以当进度用，但最终以 `final.text` 为准；
+  `step_end.usage` 是每步的，要累加（真机上 150 + 50 = 200 tokens 对得上）
+
+装机：`npm i -g @deepseek-ai/dsh@0.2.2-rc.5`（`@*` 解析会 ETARGET，必须给版本号；
+engines 写的是 node ≥24，本机 node 22 也能跑）
+
 ## 还没做
 
-- dsh 的 worker 适配（同一个 `runWorker` 分发口）
 - 把 worker 的 branch 渲进界面（现在只在事件里有，界面要点了派活行才看得到）
+- dsh 的 `--session-id` 续话（适配器已经记下 session_id，还没接续跑）
 - `role: 'worker'` 的 backend 声明（目前 worker 走工具，不走 backend）
 - pty 托管模式（抓屏幕的 agent 只能托管，不能指挥）

@@ -1,0 +1,62 @@
+#!/usr/bin/env node
+/**
+ * 假 dsh：形状照 packages/bundle/headless/src/json-stream.ts 抄的 NDJSON。
+ *
+ * 真 dsh 的关键怪癖也照抄：**失败也退 0**（凭证缺失时把原因写进 turn_end/final 的
+ * reason.error），退出码不可信这件事必须在测试里体现，否则适配器迟早退化成只看 exit code。
+ *
+ * FAKE_DSH_MODE=ok | nocreds | fail | nofinal | slow
+ */
+import { writeFileSync } from 'node:fs'
+
+const mode = process.env.FAKE_DSH_MODE || 'ok'
+const argv = process.argv.slice(2)
+
+if (argv.includes('--version')) {
+  process.stdout.write('0.2.2-rc.5 [fake]\n')
+  process.exit(0)
+}
+
+const emit = (o) => process.stdout.write(JSON.stringify(o) + '\n')
+const task = argv.filter((a) => !a.startsWith('-')).slice(-1)[0] || ''
+
+if (mode === 'slow') {
+  emit({ type: 'session', sessionId: 'session-fake-slow', cwd: process.cwd() })
+  setTimeout(() => {}, 600_000)
+} else if (mode === 'nocreds') {
+  const msg = 'llm-deepseek: no API key for provider route "deepseek-official"; store DEEPSEEK_API_KEY through the credentials service (the web Models page writes it), or export DEEPSEEK_API_KEY in the launching environment'
+  emit({ type: 'session', sessionId: 'session-fake-nocreds', cwd: process.cwd() })
+  emit({ type: 'status', phase: 'turn_start', turn: 1 })
+  emit({ type: 'status', phase: 'step_start', turn: 1, step: 1 })
+  emit({ type: 'status', phase: 'step_end', turn: 1, step: 1 })
+  emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'error', error: { message: msg, code: 'MISSING_CREDENTIAL' } } })
+  emit({ type: 'final', sessionId: 'session-fake-nocreds', reason: { kind: 'error', error: { message: msg, code: 'MISSING_CREDENTIAL' } }, text: '' })
+  process.stderr.write('dsh: MISSING_CREDENTIAL: ' + msg + '\n')
+  process.exit(0)   // ← 故意退 0
+} else if (mode === 'fail') {
+  const msg = 'tool "write" failed: permission denied'
+  emit({ type: 'session', sessionId: 'session-fake-fail', cwd: process.cwd() })
+  emit({ type: 'status', phase: 'turn_start', turn: 1 })
+  emit({ type: 'status', phase: 'step_start', turn: 1, step: 1 })
+  emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'error', error: { message: msg, code: 'E_TOOL' } } })
+  emit({ type: 'final', sessionId: 'session-fake-fail', reason: { kind: 'error', error: { message: msg, code: 'E_TOOL' } }, text: 'tried but failed' })
+  process.exit(0)
+} else if (mode === 'nofinal') {
+  emit({ type: 'session', sessionId: 'session-fake-nofinal', cwd: process.cwd() })
+  emit({ type: 'status', phase: 'turn_start', turn: 1 })
+  process.exit(3)
+} else {
+  writeFileSync('made-by-worker.txt', 'written by dsh\n')
+  emit({ type: 'session', sessionId: 'session-fake-ok', cwd: process.cwd() })
+  emit({ type: 'status', phase: 'turn_start', turn: 1 })
+  emit({ type: 'status', phase: 'step_start', turn: 1, step: 1 })
+  emit({ type: 'thinking', text: '看看工作区里有什么' })
+  emit({ type: 'text', text: '先写一个文件' })
+  emit({ type: 'tool_call', callId: 'c1', tool: 'write', input: { path: 'made-by-worker.txt' } })
+  emit({ type: 'tool_result', callId: 'c1', status: 'completed', result: 'ok' })
+  emit({ type: 'status', phase: 'step_end', turn: 1, step: 1, usage: { input: 120, output: 30, total: 150 } })
+  emit({ type: 'status', phase: 'step_start', turn: 1, step: 2 })
+  emit({ type: 'status', phase: 'step_end', turn: 1, step: 2, usage: { input: 40, output: 10, total: 50 } })
+  emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
+  emit({ type: 'final', sessionId: 'session-fake-ok', reason: { kind: 'completed' }, text: `done: ${task}` })
+}

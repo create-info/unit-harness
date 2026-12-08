@@ -6,12 +6,13 @@
  */
 import { probeClaude, runClaudeWorker } from './claude.ts'
 import { probeCodex, runCodexWorker } from './codex.ts'
+import { probeDsh, runDshWorker } from './dsh.ts'
 import type { WorkerResult, WorkerRunOptions } from './types.ts'
 
 export { resetWorkerProbeCache } from './types.ts'
 export type { WorkerEvent, WorkerResult, WorkerRunOptions } from './types.ts'
 
-export type WorkerName = 'claude' | 'codex'
+export type WorkerName = 'claude' | 'codex' | 'dsh'
 
 export interface WorkerInfo {
   name: WorkerName
@@ -43,17 +44,22 @@ export async function availableWorkers(): Promise<WorkerInfo[]> {
     const c = await probeCodex()
     if (c.available) out.push({ name: 'codex', ...(c.version ? { version: c.version } : {}), note: 'runs shell commands in a workspace-write sandbox' })
   }
+  if (want('dsh')) {
+    const d = await probeDsh()
+    if (d.available) out.push({ name: 'dsh', ...(d.version ? { version: d.version } : {}), note: 'DeepSeek Harness headless — same sandboxed workspace-write presets as its CLI' })
+  }
   return out
 }
 
 export async function runWorker(name: string, o: WorkerRunOptions): Promise<WorkerResult> {
   if (name === 'claude') return runClaudeWorker(o)
   if (name === 'codex') return runCodexWorker(o)
+  if (name === 'dsh') return runDshWorker(o)
   return {
     ok: false,
     text: '',
     durationMs: 0,
-    error: `E_WORKER_UNKNOWN: 不认识的 worker "${name}"（支持 claude、codex）`,
+    error: `E_WORKER_UNKNOWN: 不认识的 worker "${name}"（支持 claude、codex、dsh）`,
   }
 }
 

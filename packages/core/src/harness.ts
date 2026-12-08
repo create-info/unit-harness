@@ -2079,6 +2079,8 @@ export class Harness {
 
     this.ev('agent/finished', {
       agent: req.tag,
+      // 哪个 CLI 干的：界面靠 agent 前缀认，日志读的人靠这个字段认
+      worker: req.agent,
       steps: res.turns ?? 0,
       tokens: res.usage?.total ?? 0,
       duration_ms: workerMs,
