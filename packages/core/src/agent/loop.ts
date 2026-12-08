@@ -42,6 +42,12 @@ export interface AgentDeps {
   runCommand: (args: RunCommandArgs) => Promise<{ content: string }>
   /** 调用插件注册的工具（自带事件记录） */
   callTool: (name: string, args: Record<string, unknown>) => Promise<{ content: string }>
+  /**
+   * 写盘之后问一句：这文件在“还没合并的 worker 分支”里是不是也改过？
+   * 返回一句给模型看的话（null = 没有冲突）。真机上就是缺这一句话，
+   * native 才会在主工作区把 worker 已经改好的东西又改一遍。
+   */
+  writeClash?: (name: string, args: Record<string, unknown>) => string | null
   /** 工作区内文件访问（调用方负责 safeJoin，挡住 ../ 逃逸） */
   readFile: (rel: string) => string | null
   /** 带行号的切片读取；文件不存在返回 null */
@@ -716,6 +722,15 @@ export async function runAgent(
         }
       }
 
+      /**
+       * 文件已经写完了，但得先问一句：这个文件在没合并的 worker 分支里是不是也改过？
+       * 是的话，模型必须当场知道——真机上它不知道，于是同一个 bug 留了两份修法。
+       */
+      const withWriteClash = (toolName: string, toolArgs: Record<string, unknown>, content: string): string => {
+        const warn = deps.writeClash?.(toolName, toolArgs)
+        return warn ? `${content}\n\n${warn}` : content
+      }
+
       if (name === 'apply_patch') {
         const patchText = String(args.patch ?? '')
         if (!patchText) { finish('error', { error: 'missing patch' }); return 'ERROR: apply_patch needs a `patch` string' }
@@ -732,7 +747,10 @@ export async function runAgent(
           .join('\n')
         deps.log(`patch applied:\n${summary}`)
         finish('ok', { files: results.map((r) => r.file) })
-        return `patch applied\n${summary}${warnings.length ? `\nwarnings:\n${warnings.map((w) => `  ${w}`).join('\n')}` : ''}`
+        return withWriteClash(
+          'apply_patch', args,
+          `patch applied\n${summary}${warnings.length ? `\nwarnings:\n${warnings.map((w) => `  ${w}`).join('\n')}` : ''}`,
+        )
       }
 
       if (name === 'use_skill') {
@@ -795,7 +813,7 @@ export async function runAgent(
         return plan.map((p) => `[${p.status === 'completed' ? 'x' : p.status === 'in_progress' ? '>' : ' '}] ${p.step}`).join('\n')
       }
 
-      return (await deps.callTool(name, args)).content
+      return withWriteClash(name, args, (await deps.callTool(name, args)).content)
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       finish('error', { error: msg.slice(0, 300) })

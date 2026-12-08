@@ -8,7 +8,7 @@
  */
 import { Context } from '@deepseek-ai/cordis'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { spawn } from 'node:child_process'
+import { spawn, execFileSync } from 'node:child_process'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -245,6 +245,27 @@ export interface LoadedPlugin {
   file: string
   status: 'loaded' | 'failed'
   error?: string
+}
+
+/**
+ * 这次工具调用会写哪些文件。
+ *
+ * `apply_patch` 是唯一的写盘入口，路径在 patch 文本里（`*** Update File: x`），
+ * 不在 args 的某个字段上——照着 args.path 找，永远找不到，等于检测从来不生效。
+ */
+export function writtenPaths(name: string, args: Record<string, unknown>): string[] {
+  if (name === 'apply_patch') {
+    const patch = String(args.patch ?? '')
+    const out: string[] = []
+    for (const line of patch.split('\n')) {
+      const m = /^\*\*\* (?:Add|Update|Delete) File: (.+)$/.exec(line.trim())
+      if (m?.[1]) out.push(m[1].trim())
+    }
+    return out
+  }
+  if (!/write|patch|edit|create|replace|append/i.test(name)) return []
+  const t = String(args.path ?? args.file_path ?? args.file ?? '')
+  return t ? [t] : []
 }
 
 export class Harness {
@@ -1536,6 +1557,15 @@ export class Harness {
           return { content: `exit=${r.exitCode} isolation=${r.isolation}\n${body}${hint}`.trim() }
         },
         callTool: (name, args) => this.callTool(name, args),
+        // apply_patch 在 loop 内执行，不经过 callTool，所以检查挂在这一层
+        writeClash: (name, args) => {
+          const clash = this.writeClashesWithPendingBranch(name, args)
+          if (!clash) return null
+          this.ev('worker/overlap', { files: clash.files, branches: clash.branches }, 'agent', null)
+          return `⚠ 这个文件在**还没合并**的 ${clash.branches.join('、')} 里也改过（${clash.files.join('、')}）。` +
+            '\n别在主工作区自己再改一份：要么先合并那条分支（界面上点「合并」），要么把两边的改动合成一处。' +
+            '\n现在这样会得到两份互相冲突的修法，合并时必然冲突。'
+        },
         readFile: (rel) => {
           try {
             return fsSync.readFileSync(this.safeJoin(rel), 'utf8')
@@ -1964,7 +1994,11 @@ export class Harness {
       count: tasks.length,
       workers: tasks.map((t) => t.agent),
       isolated: isolatedNow,
-      ...(isolatedNow ? {} : { isolation_note: gitReady ? '部分任务没建成树（见报告）' : '工作区不是 git 仓库，全在主目录里跑' }),
+      ...(isolatedNow ? {} : {
+        isolation_note: !wantIso
+          ? '模型显式要求 isolate:none，全在主目录里跑（会互相覆盖）'
+          : gitReady ? '部分任务没建成树（见报告）' : '工作区不是 git 仓库，全在主目录里跑',
+      }),
     }, 'agent')
 
     // worker 的 cwd 是树，但树只是“从哪跑”，不是沙箱：真机上 dsh 直接按绝对路径
@@ -2030,10 +2064,15 @@ export class Harness {
 
     const review = gitReady
       ? `\n\n看改动：\n` + runs.filter((r) => r.worktree).map((r) => `  git -C ${this.workspace} diff HEAD...${r.worktree?.branch}`).join('\n') +
-        '\n合并是你的事：这些分支和 .uh/worktrees 下的树都留着，不会自动合。'
+        '\n合并是你的事：这些分支和 .uh/worktrees 下的树都留着，不会自动合。' +
+        '\n在合并之前，别自己在主工作区改同一个文件——那会变成两份互相冲突的修法。'
       : ''
     const body = runs.map((r, i) => `\n--- ${i + 1}. ${r.agent} ---\n${r.text ? r.text.slice(0, 4000) : '(no text)'}`).join('\n')
     const preNote = preRed ? `，${preRed} 个树基线就红（不计）` : ''
+    const noIsoNote = !isolatedNow && tasks.length > 1
+      ? `\n\n⚠ 这次**没有隔离**：${tasks.length} 个 agent 在同一个目录里跑（${!wantIso ? '模型显式要求 isolate:none' : '建不了树'}）。` +
+        '它们会互相覆盖同一批文件——结果里那个「改了 N 个文件」是合并计数，不是各自的。'
+      : ''
     const strayNote = strays.length
       ? `\n\n⚠ 有 ${strays.length} 处改动落在了**主工作区**、不在任何分支里（worker 没老实待在自己的树里）：` +
         `\n  ${strays.slice(0, 8).join('\n  ')}` +
@@ -2043,7 +2082,7 @@ export class Harness {
       ? `，测试 ${passed}/${tested.length} 过 —— 没过的那些分支别合并，先让它修`
       : tested.length ? `，测试全过（${tested.length} 个）` : '') + preNote
     return {
-      content: `[派出去 ${runs.length} 个，完成 ${okCount} 个${testSummary}]\n${lines.join('\n')}${body}${review}${strayNote}`,
+      content: `[派出去 ${runs.length} 个，完成 ${okCount} 个${testSummary}]\n${lines.join('\n')}${body}${review}${noIsoNote}${strayNote}`,
     }
   }
 
@@ -2573,6 +2612,7 @@ export class Harness {
         isolation,
         ...(isMcp ? { external: true } : {}),
       }, 'environment', callEv?.id ?? null)
+
       return res
     } catch (err) {
       this.ev('tool/result', {
@@ -2585,6 +2625,85 @@ export class Harness {
       }, 'environment', callEv?.id ?? null)
       throw err
     }
+  }
+
+  /**
+   * 这次写盘会不会和「本会话里还没合并的 worker 分支」撞车？
+   *
+   * 只读不写：扫事件拿到分支 → 找树 → `git status` 看它改了哪些文件。
+   * 有交集就返回，让调用方把话带给模型——**不能沉默**，沉默的结果是同一个 bug 两份修法。
+   */
+  private writeClashesWithPendingBranch(name: string, args: Record<string, unknown>): { files: string[]; branches: string[] } | null {
+    const targets = writtenPaths(name, args)
+    if (targets.length === 0) return null
+
+    const pending = this.pendingWorkerBranches()
+    if (pending.length === 0) return null
+
+    const rels = targets
+      .map((t) => {
+        try {
+          const abs = nodePath.isAbsolute(t) ? t : nodePath.join(this.workspace, t)
+          return nodePath.relative(this.workspace, abs).split(nodePath.sep).join('/')
+        } catch { return '' }
+      })
+      .filter((r) => r && !r.startsWith('..'))
+    if (rels.length === 0) return null
+
+    const files: string[] = []
+    const branches = new Set<string>()
+    for (const rel of rels) {
+      const hit = pending.filter((b) => b.files.includes(rel))
+      if (hit.length === 0) continue
+      files.push(rel)
+      for (const b of hit) branches.add(b.branch)
+    }
+    return files.length ? { files, branches: [...branches] } : null
+  }
+
+  /** 本会话里派出去、还没合也没丢的分支，以及它们在树里改了哪些文件 */
+  private pendingWorkerBranches(): Array<{ branch: string; path: string; files: string[] }> {
+    if (!this.session) return []
+    let events: Array<{ kind: string; payload: Record<string, unknown> }> = []
+    try { events = this.store.read(this.session.id) as typeof events } catch { return [] }
+
+    const gone = new Set<string>()
+    for (const e of events) {
+      const b = String(e.payload.branch ?? '')
+      if (!b) continue
+      if (e.kind === 'worker/merged' || e.kind === 'worker/discarded') gone.add(b)
+    }
+    const branches = new Set<string>()
+    for (const e of events) {
+      if (e.kind !== 'agent/finished') continue
+      const b = String(e.payload.branch ?? '')
+      if (b && !gone.has(b)) branches.add(b)
+    }
+    if (branches.size === 0) return []
+
+    // 树在哪：`git worktree list --porcelain` 是唯一可信来源，别自己拼路径
+    const out = execFileSync('git', ['-C', this.workspace, 'worktree', 'list', '--porcelain'], { encoding: 'utf8' })
+    const map = new Map<string, string>()
+    let cur = ''
+    for (const line of out.split('\n')) {
+      if (line.startsWith('worktree ')) cur = line.slice('worktree '.length).trim()
+      else if (line.startsWith('branch ')) {
+        const b = line.slice('branch '.length).replace('refs/heads/', '').trim()
+        if (b) map.set(b, cur)
+      }
+    }
+
+    const res: Array<{ branch: string; path: string; files: string[] }> = []
+    for (const b of branches) {
+      const path = map.get(b)
+      if (!path) continue
+      try {
+        const st = execFileSync('git', ['-C', path, 'status', '--porcelain'], { encoding: 'utf8' }) as string
+        const files = st.split('\n').map((l) => l.slice(3).trim()).filter(Boolean)
+        res.push({ branch: b, path, files })
+      } catch { /* 树没了：当作没有 */ }
+    }
+    return res
   }
 
   /** 逆序释放所有注册（D3：可逆注册） */

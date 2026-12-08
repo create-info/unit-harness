@@ -45,6 +45,8 @@ export const SESSION_KINDS = [
   'worker/retry',
   // worker 跑到自己的树外面去了：树是 cwd，不是沙箱，越界必须留痕
   'worker/stray-writes',
+  // native 要改的文件，某个未合并的分支里已经改过了：两份修法会打架
+  'worker/overlap',
   'protocol/received', 'protocol/sent',
   'error',
 ] as const
@@ -75,6 +77,7 @@ const REQUIRED: Partial<Record<SessionKind, string[]>> = {
   'worker/merged': ['branch', 'commit'],
   'worker/retry': ['worker', 'round'],
   'worker/stray-writes': ['files'],
+  'worker/overlap': ['files'],
   'error': ['message'],
   'llm/request': ['model'],
   'llm/response': ['model', 'usage'],

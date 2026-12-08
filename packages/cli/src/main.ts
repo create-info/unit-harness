@@ -611,6 +611,13 @@ function printEvent(kind: string, p: Record<string, unknown>): void {
       console.log(`  ⚙ ${p.tool as string}: ${detail.replace(/\s+/g, ' ').slice(0, 110)}`)
       break
     }
+    case 'worker/overlap': {
+      const files = Array.isArray(p.files) ? (p.files as string[]).join('、') : ''
+      const bs = Array.isArray(p.branches) ? (p.branches as string[]).join('、') : ''
+      console.log(`  ⚠ ${files} 在未合并的 ${bs} 里也改过——合并前别自己再改一份`)
+      break
+    }
+
     case 'worker/retry': {
       // 续修是“同一个人接着上一轮的会话再改一趟”，不是新派一个活：措辞要能看出来
       console.log(`  ↻ 第 ${String(p.round ?? 2)} 轮：测试没过，让它接着上一轮的会话再修`)
