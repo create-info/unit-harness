@@ -92,7 +92,11 @@ native agent 有一个工具 `call_agent`，把一段活交给本机装好的 cl
 - **凭据不碰**：用用户自己的登录态（`--permission-mode acceptEdits` 在 `-p` 下不弹确认），
   uh 不代持订阅、不代理 token。
 
-事件：`tool/call`（name=call_agent）→ `agent/spawned`（worker=claude）→ `agent/finished`。
+事件：`tool/call`（name=call_agent, worker=claude）→ `agent/spawned`（worker=claude）→ `agent/finished`。
+界面上是两行：`⇢ 交给 claude：<任务>`（可点开，里面是它的输出和改了哪些文件）和
+`✓ claude 完成 · N 轮 · 改了 M 个文件`。派活行用 `worker` 字段，**不要用 `agent`**——
+事件里的 `agent` 是「执行者」的保留含义，占用了它，界面会把 claude 当成 who() 前缀，
+屏幕上就成了「claude · 交给 claude」。
 注意 `tool/output` 由 agent loop 统一补，别在工具里再发一条——两条在界面上读起来就是调了两次。
 
 ## 还没做

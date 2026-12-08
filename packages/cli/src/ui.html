@@ -5763,6 +5763,12 @@ function toolLine(p){
   if (t === 'use_skill') return { icon: '✦', text: ('加载技能 ' + arg('name')).trim() };
   if (t === 'run_skill_script') return { icon: '⌘', text: ('运行脚本 ' + arg('script')).trim() };
   if (t === 'spawn_agent' || t === 'delegate') return { icon: '↳', text: '分一部分活给子 agent' };
+  // 派活给外部 agent：行首要说清“给了谁、干什么”，而不是只显示工具名 call_agent
+  if (t === 'call_agent'){
+    const who = String((p && p.worker) || arg('agent') || '外部 agent');
+    const task = String(arg('task') || (Array.isArray(p && p.argv) ? p.argv[1] : '') || '');
+    return { icon: '⇢', text: '交给 ' + who + '：' + (cut(task, 80) || '干活') };
+  }
   if (t === 'remote_exec') return { icon: '⌘', text: '在 ' + (arg('host') || '远程机器') + ' 上执行' };
   if (t.startsWith('browser_')) return { icon: '◍', text: '浏览器：' + t.slice(8).replace(/_/g, ' ') };
   if (t.startsWith('phone_')) return { icon: '▭', text: '手机：' + t.slice(6).replace(/_/g, ' ') };
@@ -5885,14 +5891,27 @@ function render(kind, p){
     // 没有这两行，屏幕上只有一串无主的工具调用，用户不知道是谁在读文件。
     case 'agent/spawned': {
       const t = String(p.task || '').replace(/\s+/g, ' ').slice(0, 120);
+      // 外部 worker 和内部的子 agent 要分开说：前者有自己的权限、不受我们的沙箱约束，
+      // 混成一句 “worker started”，用户会以为它和子 agent 一样受管
+      // 派活：工具行已经说了「交给谁、干什么」，再补一行“接手”就是复读。
+      // 收尾那行（agent/finished）留着——它带结果数字
+      if (p.worker) break;
       row('dim', '↳ ' + esc(String(p.agent || 'worker')) + ' started — ' + esc(t));
       break;
     }
     case 'agent/finished': {
-      const name = esc(String(p.agent || 'worker'));
-      if (p.error) { row('bad', '✕ ' + name + ' failed — ' + esc(String(p.error))); break; }
+      // worker:claude 在界面上就叫 claude——前缀是我们的内部命名，不该泄漏到屏幕上
+      const raw = String(p.agent || 'worker');
+      const isWorker = raw.startsWith('worker:');
+      const name = esc(isWorker ? raw.slice('worker:'.length) : raw);
+      if (p.error) { row('bad', '✕ ' + name + (isWorker ? ' 没干成' : ' failed') + ' — ' + esc(String(p.error))); break; }
       const secs = p.duration_ms ? (Number(p.duration_ms) / 1000).toFixed(1) + 's' : '';
-      row('ok', '✓ ' + name + ' finished · ' + p.steps + ' steps' + (secs ? ' · ' + secs : ''));
+      // 派活最有用的一个数字是“它到底改了几个文件”，不是步数
+      const changed = typeof p.changed === 'number'
+        ? (p.changed === 0 ? ' · 没改文件' : ' · 改了 ' + p.changed + ' 个文件')
+        : '';
+      row('ok', '✓ ' + name + (isWorker ? ' 完成' : ' finished') + ' · ' + p.steps +
+        (isWorker ? ' 轮' : ' steps') + changed + (secs ? ' · ' + secs : ''));
       break;
     }
     // llm/response 不显示成一行流水——工具调用行紧接着就会出现，多一行统计只是噪音。

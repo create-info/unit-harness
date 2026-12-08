@@ -1794,8 +1794,11 @@ export class Harness {
     }
 
     const startedAt = Date.now()
+    // 字段叫 worker 而不是 agent：事件里的 agent 是「执行者」的保留含义
+    // （子 agent 的事件都带它），用同一个名字界面会把 "claude" 当成 who() 前缀，
+    // 屏幕上就成了「claude · 交给 claude」
     const callEv = this.ev('tool/call', {
-      tool: 'call_agent', name: 'call_agent', agent,
+      tool: 'call_agent', name: 'call_agent', worker: agent,
       argv: [agent, task.slice(0, 200)], cwd: relDir,
     }, 'agent')
     const spawned = this.ev('agent/spawned', {
