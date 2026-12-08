@@ -146,3 +146,74 @@ test('能看一个 worker 分支的全部改动；坏分支名被拒', async () 
     mock.close()
   }
 })
+
+test('待合并清单：关掉页面再回来，也知道还有几棵树没处理', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'uh-pending-'))
+  const repo = join(home, 'work')
+  mkdirSync(repo, { recursive: true })
+  git(repo, ['init', '-q'])
+  git(repo, ['config', 'user.email', 't@e.com'])
+  git(repo, ['config', 'user.name', 't'])
+  writeFileSync(join(repo, 'parser.ts'), 'export const parse = (s) => s\n', 'utf8')
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'node -e "process.exit(0)"' } }), 'utf8')
+  git(repo, ['add', '.'])
+  git(repo, ['commit', '-q', '-m', 'init'])
+
+  const mock = startMock([{ agent: 'claude', task: 'change the parser' }])
+  await new Promise((r) => mock.listen(0, '127.0.0.1', r))
+  const port = mock.address().port
+
+  try {
+    const run = await runCli(
+      ['run', 'split it', '--base-url', `http://127.0.0.1:${port}/v1`, '--model', 'mock',
+        '--max-steps', '3', '--allow-unconfined', '--yes'],
+      { UH_HOME: home, UH_CLAUDE_BIN: FAKE_CLAUDE, FAKE_CLAUDE_MODE: 'ok', FAKE_CLAUDE_TOUCH: 'parser.ts' },
+      repo,
+    )
+    assert.equal(run.code, 0, run.out + run.err)
+
+    let sid = ''
+    ;(function walk(d, depth) {
+      if (sid || depth > 5) return
+      let entries = []
+      try { entries = readdirSync(d, { withFileTypes: true }) } catch { return }
+      for (const e of entries) {
+        const p = join(d, e.name)
+        if (e.isDirectory() && e.name.startsWith('ses_') && existsSync(join(p, 'events.jsonl'))) { sid = e.name; return }
+        if (e.isDirectory()) walk(p, depth + 1)
+      }
+    })(join(home, 'sessions'), 0)
+    assert.ok(sid, 'session id found')
+
+    const servePort = 8380 + Math.floor(Math.random() * 20)
+    const server = spawn(process.execPath, [CLI, 'serve', '--port', String(servePort), '--host', '127.0.0.1'], {
+      env: { ...process.env, UH_HOME: home, NO_COLOR: '1' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    try {
+      await waitUp(servePort)
+      const data = await fetch(`http://127.0.0.1:${servePort}/api/pending?session=${encodeURIComponent(sid)}`).then((r) => r.json())
+      assert.equal(data.branches.length, 1, JSON.stringify(data))
+      const b = data.branches[0]
+      assert.match(b.branch, /^uh\//)
+      assert.equal(b.tree, true, 'the worktree is still there')
+      assert.ok(b.insertions > 0, 'the diff is counted, not just the branch name')
+      assert.equal(b.verified, true, 'the test result travels with the branch')
+
+      // 合并之后这条就该从清单里消失：人处理完了，界面不能还挂着
+      const merged = await fetch(`http://127.0.0.1:${servePort}/api/worker-merge`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ session: sid, branch: b.branch }),
+      }).then((r) => r.json())
+      assert.equal(merged.ok, true, JSON.stringify(merged).slice(0, 300))
+
+      const after = await fetch(`http://127.0.0.1:${servePort}/api/pending?session=${encodeURIComponent(sid)}`).then((r) => r.json())
+      assert.equal(after.branches.length, 0, 'merged branches are not "pending" anymore')
+    } finally {
+      server.kill('SIGKILL')
+    }
+  } finally {
+    mock.close()
+  }
+})

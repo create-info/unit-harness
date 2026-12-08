@@ -13,7 +13,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const CLI = join(process.cwd(), 'dist', 'uh.cjs')
-const PORT = 7861 + Math.floor(Math.random() * 50)
+// 端口段要独占：7861–7911 这段和 plugins(7831–7891)、settings(7911–7991) 挤在一起，
+// 满量并行时偶尔会有一个 serve 绑不上别人的端口，读到的却是另一台服务的回答，
+// 于是三条里随机红一条（只在这台机器满负荷时复现）
+const PORT = 8420 + Math.floor(Math.random() * 20)
 
 function startServer(env) {
   return new Promise((resolve, reject) => {

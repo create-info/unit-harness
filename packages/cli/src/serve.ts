@@ -1557,6 +1557,89 @@ export async function startServer(opts: ServeOptions = {}): Promise<{
      * 分支名来自事件，但**不能信事件**：先按白名单校验，再用参数数组调 git，
      * 绝不拼 shell 字符串。
      */
+    // 待合并的分支：人做完决定才能收工。以前这些分支只散落在对话行里，
+    // 得往下翻才知道还有几棵树没处理——关掉页面就忘了。
+    if (req.method === 'GET' && url.pathname === '/api/pending') {
+      const sessionId = url.searchParams.get('session') ?? ''
+      if (!sessionId) { json(res, 400, { error: 'session is required' }); return }
+      try {
+        const store = new EventStore()
+        const meta = store.get(sessionId)
+        const ws = meta?.workspace ?? ''
+        const evs = store.read(sessionId)
+
+        const gone = new Set<string>()
+        for (const e of evs) {
+          const b = String((e.payload as Record<string, unknown>).branch ?? '')
+          if (b && (e.kind === 'worker/merged' || e.kind === 'worker/discarded')) gone.add(b)
+        }
+        const order: string[] = []
+        const sandboxOf = new Map<string, string>()
+        const verifyOf = new Map<string, { ok: boolean; preExisting: boolean; command: string }>()
+        for (const e of evs) {
+          const p = e.payload as Record<string, unknown>
+          const b = String(p.branch ?? '')
+          if (!b) continue
+          if (e.kind === 'agent/finished' && !gone.has(b) && !order.includes(b)) order.push(b)
+          if (e.kind === 'agent/finished' && p.sandbox) sandboxOf.set(b, String(p.sandbox))
+          if (e.kind === 'verification/ran') {
+            verifyOf.set(b, {
+              ok: p.ok === true,
+              preExisting: p.pre_existing === true,
+              command: String(p.command ?? ''),
+            })
+          }
+        }
+        if (order.length === 0 || !ws || !existsSync(ws)) { json(res, 200, { branches: [] }); return }
+
+        const run = (args: string[]): string =>
+          execFileSync('git', ['-C', ws, ...args], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
+        const trees = new Map<string, string>()
+        try {
+          for (const block of run(['worktree', 'list', '--porcelain']).split('\n\n')) {
+            const w = /^worktree (.+)$/m.exec(block)
+            const r = /^branch refs\/heads\/(.+)$/m.exec(block)
+            if (w && r) trees.set(r[1]!.trim(), w[1]!.trim())
+          }
+        } catch { /* 没有 worktree 命令就只报名字 */ }
+
+        const branches = order.map((branch) => {
+          const dir = trees.get(branch) ?? ''
+          let files = 0
+          let insertions = 0
+          let deletions = 0
+          if (dir && existsSync(dir)) {
+            try {
+              execFileSync('git', ['-C', dir, 'add', '-A', '-N'], { encoding: 'utf8' })
+              for (const line of execFileSync('git', ['-C', dir, 'diff', '--numstat', 'HEAD'], { encoding: 'utf8' }).split('\n')) {
+                if (!line.trim()) continue
+                const [a, d] = line.split('\t')
+                files++
+                insertions += a === '-' ? 0 : Number(a)
+                deletions += d === '-' ? 0 : Number(d)
+              }
+            } catch { /* 数不出来不算错 */ }
+          }
+          const v = verifyOf.get(branch)
+          return {
+            branch,
+            files,
+            insertions,
+            deletions,
+            tree: Boolean(dir && existsSync(dir)),
+            sandbox: sandboxOf.get(branch) ?? 'none',
+            verified: v?.ok === true,
+            preExisting: v?.preExisting === true,
+            command: v?.command ?? '',
+          }
+        })
+        json(res, 200, { branches })
+      } catch (err) {
+        json(res, 500, { error: err instanceof Error ? err.message : String(err) })
+      }
+      return
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/worker-diff') {
       const sessionId = url.searchParams.get('session') ?? ''
       const branch = url.searchParams.get('branch') ?? ''
