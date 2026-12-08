@@ -121,6 +121,8 @@ export async function runClaudeWorker(o: WorkerRunOptions): Promise<WorkerResult
     // 而不是靠它每次都弹一个没人能点的确认
     '--permission-mode', 'acceptEdits',
     ...(o.model ? ['--model', o.model] : []),
+    // 续话：它记着上一轮为什么这么改，不用把仓库重读一遍
+    ...(o.resumeSessionId ? ['--resume', o.resumeSessionId] : []),
   ]
 
   return await new Promise<WorkerResult>((resolve) => {

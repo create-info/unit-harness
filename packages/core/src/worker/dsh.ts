@@ -111,6 +111,8 @@ export function runDshWorker(o: WorkerRunOptions): Promise<WorkerResult> {
       '--approval-policy', 'never',
       // 和 codex 的 -s workspace-write 对齐：能改工作区，不越界
       '--permission-mode', 'workspace-write',
+      // 续话：adopt 上一次的 Session（未知 id 它会报错，不会悄悄开新的）
+      ...(o.resumeSessionId ? ['--session-id', o.resumeSessionId] : []),
       o.task,
     ]
 

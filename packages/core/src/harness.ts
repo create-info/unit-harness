@@ -41,6 +41,7 @@ import { buildLandlockArgv, findLandlockHelper } from './sandbox/landlock.ts'
 import { loadBackend, NATIVE_CAPS } from './backend/load.ts'
 import { availableWorkers, runWorker, describeWorkers } from './worker/index.ts'
 import type { WorkerInfo } from './worker/index.ts'
+import type { WorkerResult } from './worker/types.ts'
 import { createWorktree, worktreeDiff, isGitRepo, hasCommit } from './worker/worktree.ts'
 import { detectTestCommand, runTests, describeVerify } from './worker/verify.ts'
 import type { VerifyResult } from './worker/verify.ts'
@@ -224,6 +225,8 @@ interface WorkerTaskOutcome {
   durationMs: number
   changed: Array<{ path: string; change: string }>
   toolsUsed: string[]
+  /** 跑了几轮（>1 说明中途因为测试没过让它续修过） */
+  rounds?: number
   worktree: { path: string; branch: string } | null
   diff?: { files: number; insertions: number; deletions: number; entries: string[] }
   error?: string
@@ -1256,6 +1259,14 @@ export class Harness {
           cwd: { type: 'string', description: 'directory inside the workspace to run in (default: workspace root)' },
           model: { type: 'string', description: 'optional model alias for that agent' },
           timeout_s: { type: 'number', description: 'hard timeout in seconds (default 900)' },
+          resume: {
+            type: 'boolean',
+            description: 'continue this agent\'s previous session on the same directory (it remembers what it did last time)',
+          },
+          max_rounds: {
+            type: 'number',
+            description: '1-3: run the repository tests after it finishes and, if they fail, hand the failure back to the same agent to fix (default 1, no retry)',
+          },
         },
         required: ['agent', 'task'],
         additionalProperties: false,
@@ -1284,10 +1295,15 @@ export class Harness {
                 cwd: { type: 'string', description: 'run in this workspace subdirectory instead of a worktree' },
                 model: { type: 'string' },
                 timeout_s: { type: 'number' },
+                resume: { type: 'boolean', description: 'continue that agent\'s previous session in this directory' },
               },
               required: ['agent', 'task'],
               additionalProperties: false,
             },
+          },
+          max_rounds: {
+            type: 'number',
+            description: '1-3: when the tests fail, hand the failure back to the same agent in the same worktree (resumed) so it can fix it (default 1)',
           },
           isolate: {
             type: 'string',
@@ -1858,6 +1874,8 @@ export class Harness {
       worktree: null,
       ...(typeof args.model === 'string' && args.model ? { model: args.model } : {}),
       ...(typeof args.timeout_s === 'number' && args.timeout_s > 0 ? { timeoutMs: args.timeout_s * 1000 } : {}),
+      ...(args.resume === true ? { resume: true } : {}),
+      ...(typeof args.max_rounds === 'number' ? { maxRounds: args.max_rounds } : {}),
     })
 
     this.ev('tool/result', {
@@ -1898,6 +1916,7 @@ export class Harness {
     }
 
     const wantIso = String(args.isolate ?? 'auto') !== 'none'
+    const maxRounds = typeof args.max_rounds === 'number' ? Math.max(1, Math.min(3, args.max_rounds)) : 1
     const gitReady = wantIso && await isGitRepo(this.workspace) && await hasCommit(this.workspace)
 
     const denied = await this.askToDispatch(
@@ -1947,6 +1966,8 @@ export class Harness {
         worktree: plan.worktree,
         ...(t.model ? { model: t.model } : {}),
         ...(t.timeoutMs ? { timeoutMs: t.timeoutMs } : {}),
+        ...(('resume' in t && t.resume === true) ? { resume: true } : {}),
+        ...(maxRounds > 1 ? { maxRounds } : {}),
       })
     }))
 
@@ -1958,6 +1979,7 @@ export class Harness {
         ? (r.verify.ok ? ' · 测试过' : r.verify.timedOut ? ' · 测试超时' : ' · 测试没过')
         : ''
       const head = `${i + 1}. ${r.agent} ${r.ok ? '✓' : '✗'} ${(r.durationMs / 1000).toFixed(1)}s` +
+        `${r.rounds && r.rounds > 1 ? ` · 续修 ${r.rounds - 1} 轮` : ''}` +
         `${r.worktree ? ` · ${r.worktree.branch}` : ''}` +
         `${r.diff ? ` · ${r.diff.files} 个文件 +${r.diff.insertions}/-${r.diff.deletions}` : r.changed.length ? ` · 改了 ${r.changed.length} 个文件` : ''}` + verdict
       const err = r.error ? `\n   ${r.error.slice(0, 200)}` : ''
@@ -2027,6 +2049,10 @@ export class Harness {
     worktree: { path: string; branch: string } | null
     model?: string
     timeoutMs?: number
+    /** 接着这个 worker 上一轮的会话说（同一个分支/目录的最近一次） */
+    resume?: boolean
+    /** 最多跑几轮：第 2 轮起只有在“测试没过”时才发生，且是续话不是重开 */
+    maxRounds?: number
   }): Promise<WorkerTaskOutcome> {
     const startedAt = Date.now()
     const spawned = this.ev('agent/spawned', {
@@ -2034,112 +2060,187 @@ export class Harness {
       ...(req.worktree ? { branch: req.worktree.branch } : {}),
     }, 'agent')
 
-    // 只有目录在工作区里面时，快照归属才有意义（worktree 在外面，用 git 看）
+    // 快照必须在**第一轮之前**拍：每轮之后比它，才是“这次派活”的净改动
     const inWorkspace = !req.worktree
     const before = inWorkspace ? snapshotDir(req.dir) : null
 
-    const toolsUsed: string[] = []
-    const res = await runWorker(req.agent, {
-      task: req.task,
-      cwd: req.dir,
-      signal: this.abortCtl.signal,
-      ...(req.model ? { model: req.model } : {}),
-      ...(req.timeoutMs ? { timeoutMs: req.timeoutMs } : {}),
-      onEvent: (e) => {
-        if (e.type === 'tool_use' && e.tool && !toolsUsed.includes(e.tool)) toolsUsed.push(e.tool)
-      },
-    })
-
-    /** worker 自己的耗时：测试是在它之后才跑的，不能算进它头上 */
-    const workerMs = Date.now() - startedAt
+    const maxRounds = Math.max(1, Math.min(3, req.maxRounds ?? 1))
+    let resumeId = req.resume ? this.lastWorkerSession(req.agent, req) : undefined
+    let task = req.task
+    let round = 1
+    let workerMs = 0
     let changed: Array<{ path: string; change: string }> = []
     let diff: { files: number; insertions: number; deletions: number; entries: string[] } | undefined
-
-    if (req.worktree) {
-      diff = await worktreeDiff(req.worktree)
-      changed = diff.entries.map((e) => ({ path: e.slice(3).trim(), change: e.slice(0, 2).trim() }))
-    } else if (before) {
-      const after = snapshotDir(req.dir)
-      const d = diffSnapshots(before, after)
-      const relDir = nodePath.relative(this.workspace, req.dir).replace(/\\/g, '/') || '.'
-      // 快照是相对 dir 的；账本要的是相对工作区。不换算的话，子目录里改的文件
-      // 会被记成工作区根目录下的同名文件——产物清单里就是一条不存在的路径
-      const toWorkspaceRel = (p: string): string => {
-        const joined = nodePath.posix.join(relDir === '.' ? '' : relDir, p.replace(/\\/g, '/'))
-        return joined.replace(/^\.\//, '')
-      }
-      changed = [
-        ...d.added.map((p) => ({ path: toWorkspaceRel(p), change: 'added' })),
-        ...d.modified.map((p) => ({ path: toWorkspaceRel(p), change: 'modified' })),
-        ...d.removed.map((p) => ({ path: toWorkspaceRel(p), change: 'removed' })),
-      ]
-      // 认领：这些是“这次派活”造成的改动
-      for (const t of changed) if (t.change !== 'removed') this.writtenThisRun.add(t.path)
-    }
-
-    this.ev('agent/finished', {
-      agent: req.tag,
-      // 哪个 CLI 干的：界面靠 agent 前缀认，日志读的人靠这个字段认
-      worker: req.agent,
-      steps: res.turns ?? 0,
-      tokens: res.usage?.total ?? 0,
-      duration_ms: workerMs,
-      stopped_by: res.ok ? 'model' : 'error',
-      ...(res.sessionId ? { session_id: res.sessionId } : {}),
-      changed: changed.length,
-      ...(req.worktree ? { branch: req.worktree.branch } : {}),
-      ...(res.error ? { error: res.error.slice(0, 200) } : {}),
-    }, 'agent', spawned?.id ?? null)
-
-    // 它说改完了。现在轮到证据：改过文件就替用户跑一遍这个仓库自己的测试。
-    // 认不出命令 / 用户关了，就不跑——绝不编一个命令去跑别人的代码。
-    // 顺序上是「完成 → 测试」：反过来读起来像“测试过了，然后才完成”。
     let verify: VerifyResult | undefined
-    const verifyOn = (this.opts.verify ?? (process.env.UH_VERIFY === 'off' ? 'off' : 'auto')) !== 'off'
-    if (verifyOn && changed.length > 0) {
-      const cmd = detectTestCommand(req.dir)
-      if (cmd) {
-        const v = await runTests(req.dir, cmd, { timeoutMs: 300_000, signal: this.abortCtl.signal })
-        verify = v
-        this.ev('verification/ran', {
-          command: v.command ?? cmd.display,
-          ok: v.ok === true,
-          exit_code: v.exitCode ?? null,
-          duration_ms: v.durationMs ?? 0,
-          timed_out: v.timedOut === true,
-          worker: req.tag,
-          // 分支名：合并闸门要按分支查“这棵树验过没有”，
-          // 只有 worker tag 的话，两棵树里哪棵过的分不清
-          ...(req.worktree ? { branch: req.worktree.branch } : {}),
-        }, 'environment', spawned?.id ?? null)
+    let last: WorkerResult | undefined
+    const toolsUsed: string[] = []
+
+    while (true) {
+      const roundStarted = Date.now()
+      const res = await runWorker(req.agent, {
+        task,
+        cwd: req.dir,
+        signal: this.abortCtl.signal,
+        ...(req.model ? { model: req.model } : {}),
+        ...(req.timeoutMs ? { timeoutMs: req.timeoutMs } : {}),
+        ...(resumeId ? { resumeSessionId: resumeId } : {}),
+        onEvent: (e) => {
+          if (e.type === 'tool_use' && e.tool && !toolsUsed.includes(e.tool)) toolsUsed.push(e.tool)
+        },
+      })
+      workerMs += Date.now() - roundStarted
+      last = res
+
+      if (req.worktree) {
+        diff = await worktreeDiff(req.worktree)
+        changed = diff.entries.map((e) => ({ path: e.slice(3).trim(), change: e.slice(0, 2).trim() }))
+      } else if (before) {
+        const after = snapshotDir(req.dir)
+        const d = diffSnapshots(before, after)
+        const relDir = nodePath.relative(this.workspace, req.dir).replace(/\\/g, '/') || '.'
+        // 快照是相对 dir 的；账本要的是相对工作区。不换算的话，子目录里改的文件
+        // 会被记成工作区根目录下的同名文件——产物清单里就是一条不存在的路径
+        const toWorkspaceRel = (p: string): string => {
+          const joined = nodePath.posix.join(relDir === '.' ? '' : relDir, p.replace(/\\/g, '/'))
+          return joined.replace(/^\.\//, '')
+        }
+        changed = [
+          ...d.added.map((p) => ({ path: toWorkspaceRel(p), change: 'added' })),
+          ...d.modified.map((p) => ({ path: toWorkspaceRel(p), change: 'modified' })),
+          ...d.removed.map((p) => ({ path: toWorkspaceRel(p), change: 'removed' })),
+        ]
+        // 认领：这些是“这次派活”造成的改动
+        for (const t of changed) if (t.change !== 'removed') this.writtenThisRun.add(t.path)
       }
+
+      this.ev('agent/finished', {
+        agent: req.tag,
+        // 哪个 CLI 干的：界面靠 agent 前缀认，日志读的人靠这个字段认
+        worker: req.agent,
+        steps: res.turns ?? 0,
+        tokens: res.usage?.total ?? 0,
+        duration_ms: Date.now() - roundStarted,
+        stopped_by: res.ok ? 'model' : 'error',
+        ...(res.sessionId ? { session_id: res.sessionId } : {}),
+        /** 第几轮（1 起）：续修会再记一条，界面上看得出这是同一个 worker 的第二趟 */
+        round,
+        ...(resumeId ? { resumed: true } : {}),
+        ...(!req.worktree ? { cwd: req.dir } : {}),
+        changed: changed.length,
+        ...(req.worktree ? { branch: req.worktree.branch } : {}),
+        ...(res.error ? { error: res.error.slice(0, 200) } : {}),
+      }, 'agent', spawned?.id ?? null)
+
+      // 它说改完了。现在轮到证据：改过文件就替用户跑一遍这个仓库自己的测试。
+      // 认不出命令 / 用户关了，就不跑——绝不编一个命令去跑别人的代码。
+      // 顺序上是「完成 → 测试」：反过来读起来像“测试过了，然后才完成”。
+      verify = undefined
+      const verifyOn = (this.opts.verify ?? (process.env.UH_VERIFY === 'off' ? 'off' : 'auto')) !== 'off'
+      if (verifyOn && changed.length > 0) {
+        const cmd = detectTestCommand(req.dir)
+        if (cmd) {
+          const v = await runTests(req.dir, cmd, { timeoutMs: 300_000, signal: this.abortCtl.signal })
+          verify = v
+          this.ev('verification/ran', {
+            command: v.command ?? cmd.display,
+            ok: v.ok === true,
+            exit_code: v.exitCode ?? null,
+            duration_ms: v.durationMs ?? 0,
+            timed_out: v.timedOut === true,
+            worker: req.tag,
+            round,
+            // 分支名：合并闸门要按分支查“这棵树验过没有”，
+            // 只有 worker tag 的话，两棵树里哪棵过的分不清
+            ...(req.worktree ? { branch: req.worktree.branch } : {}),
+          }, 'environment', spawned?.id ?? null)
+        }
+      }
+
+      // 红了就让它自己修：**续话**而不是重开。重开的 agent 不知道上一轮干了什么，
+      // 只能把仓库再读一遍，然后常常换个地方改坏另一处。
+      const canRetry = round < maxRounds && verify?.ran === true && verify.ok !== true && res.ok && !!res.sessionId
+      if (!canRetry) break
+
+      resumeId = res.sessionId
+      task = this.retryBrief(task, verify as VerifyResult, round + 1)
+      this.ev('worker/retry', {
+        worker: req.agent,
+        tag: req.tag,
+        round: round + 1,
+        reason: 'tests',
+        command: verify?.command ?? '',
+        session_id: resumeId ?? null,
+        ...(req.worktree ? { branch: req.worktree.branch } : {}),
+      }, 'agent', spawned?.id ?? null)
+      round++
     }
 
     return {
       agent: req.agent,
-      ok: res.ok,
-      text: res.text,
+      ok: last?.ok ?? false,
+      text: last?.text ?? '',
       durationMs: workerMs,
       changed,
       toolsUsed,
       worktree: req.worktree,
+      rounds: round,
       ...(diff ? { diff } : {}),
-      ...(res.error ? { error: res.error } : {}),
-      ...(res.sessionId ? { sessionId: res.sessionId } : {}),
-      ...(res.turns !== undefined ? { turns: res.turns } : {}),
-      ...(res.usage ? { usage: res.usage } : {}),
+      ...(last?.error ? { error: last.error } : {}),
+      ...(last?.sessionId ? { sessionId: last.sessionId } : {}),
+      ...(last?.turns !== undefined ? { turns: last.turns } : {}),
+      ...(last?.usage ? { usage: last.usage } : {}),
       ...(verify ? { verify } : {}),
     }
+  }
+
+  /**
+   * 续修时的任务说明：把「上一轮为什么不算完」原样交给它。
+   *
+   * 只说“测试没过”它不知道该看哪儿；把命令、退出码和输出尾巴一起给，它才可能一次修对。
+   */
+  private retryBrief(original: string, v: VerifyResult, round: number): string {
+    const tail = (v.output ?? '').slice(-3000)
+    return [
+      `这是第 ${round} 轮，同一个任务，接着上一轮继续改（你能看到自己上一轮做了什么）。`,
+      '',
+      `原任务：${original}`,
+      '',
+      `上一轮的结果：${v.command ?? 'tests'} 退出码 ${v.exitCode ?? '?'}，没通过。`,
+      tail ? '输出（尾部）：' : '',
+      tail,
+      '',
+      '只改必要的地方，不要再把已经能用的部分重写一遍。改完不要说“已经改好了”，让测试结果说话。',
+    ].filter((l) => l !== '').join('\n')
+  }
+
+  /**
+   * 这个 worker 在同一个分支/目录上最近一次的会话 id。
+   *
+   * 从事件里读而不是只在内存里记：run 结束后用户再派一次活，也该能“接着上次说”。
+   */
+  private lastWorkerSession(agent: string, req: { worktree: { path: string; branch: string } | null; dir: string }): string | undefined {
+    if (!this.session) return undefined
+    const evs = this.store.read(this.session.id)
+    for (let i = evs.length - 1; i >= 0; i--) {
+      const e = evs[i]
+      if (!e || e.kind !== 'agent/finished') continue
+      const p = e.payload as Record<string, unknown>
+      if (p.worker !== agent) continue
+      if (req.worktree ? p.branch !== req.worktree.branch : p.cwd !== req.dir) continue
+      if (typeof p.session_id === 'string' && p.session_id) return p.session_id
+    }
+    return undefined
   }
 
   /** 单个 worker 的结果怎么念给模型听：结论、它用了什么、改了哪些文件、测试过没过 */
   private renderWorkerOutcome(r: WorkerTaskOutcome): string {
     const secs = (r.durationMs / 1000).toFixed(1)
     const tokens = r.usage?.total ?? 0
+    const roundsNote = r.rounds && r.rounds > 1 ? ` · ${r.rounds} rounds (retried after failing tests)` : ''
     const summary = r.ok
-      ? `[${r.agent} ok · ${secs}s${r.turns ? ` · ${r.turns} turns` : ''}${tokens ? ` · ${tokens} tokens` : ''}` +
+      ? `[${r.agent} ok · ${secs}s${roundsNote}${r.turns ? ` · ${r.turns} turns` : ''}${tokens ? ` · ${tokens} tokens` : ''}` +
         `${r.toolsUsed.length ? ` · tools: ${r.toolsUsed.slice(0, 8).join(', ')}` : ''}]`
-      : `[${r.agent} failed · ${secs}s] ${r.error ?? 'unknown error'}`
+      : `[${r.agent} failed · ${secs}s${roundsNote}] ${r.error ?? 'unknown error'}`
     const changedBlock = r.changed.length
       ? `\n\nchanged ${r.changed.length} file(s):\n` +
         r.changed.slice(0, 40).map((t) => `  ${t.change}: ${t.path}`).join('\n')

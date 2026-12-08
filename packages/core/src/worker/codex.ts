@@ -120,7 +120,20 @@ export async function runCodexWorker(o: WorkerRunOptions): Promise<WorkerResult>
   const started = Date.now()
   const tmp = mkdtempSync(join(tmpdir(), 'uh-codex-'))
   const lastPath = join(tmp, 'last.txt')
-  const argv = [
+  // 续话走 `codex exec resume <id> <prompt>`：全局 flag 必须在子命令**之前**，
+  // 放后面 codex 会当成 resume 自己的参数报 unexpected argument
+  const argv = o.resumeSessionId
+    ? [
+        codexBin(), 'exec', '--json',
+        '-s', 'workspace-write',
+        '-C', o.cwd,
+        '--config', 'approval_policy="never"',
+        '--skip-git-repo-check',
+        '-o', lastPath,
+        ...(o.model ? ['--model', o.model] : []),
+        'resume', o.resumeSessionId, o.task,
+      ]
+    : [
     codexBin(), 'exec', o.task,
     '--json',
     '-s', 'workspace-write',

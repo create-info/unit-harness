@@ -12,6 +12,11 @@
  *   fail       退出码 1
  *   slow       睡 5 秒（用来测超时/中断）
  *   noop       什么都不改，只回一句话
+ *
+ * 续话/续修相关（env）：
+ *   FAKE_CLAUDE_FIX=1        第一轮只写 made-by-worker.txt（测试会红），
+ *                            **带 --resume** 的第二轮补上 fixed.txt（测试转绿）
+ *   FAKE_CLAUDE_ARGV_LOG=path 把每次的 argv 追加成 JSON 行，测试用来断言 --resume 传了没
  */
 import { writeFileSync, appendFileSync } from 'node:fs'
 
@@ -24,6 +29,13 @@ if (argv.includes('--version')) {
 
 const mode = process.env.FAKE_CLAUDE_MODE || 'ok'
 const prompt = argv[argv.indexOf('-p') + 1] ?? ''
+// 真 claude 带 --resume 时会沿用同一个 session id；假货照做，否则测不出“续的是同一段对话”
+const resumeAt = argv.indexOf('--resume')
+const resumeId = resumeAt >= 0 ? argv[resumeAt + 1] : undefined
+const sid = resumeId || 'fake-session'
+if (process.env.FAKE_CLAUDE_ARGV_LOG) {
+  try { appendFileSync(process.env.FAKE_CLAUDE_ARGV_LOG, JSON.stringify(argv) + '\n') } catch { /* 无所谓 */ }
+}
 
 function emit(obj) {
   process.stdout.write(JSON.stringify(obj) + '\n')
@@ -33,7 +45,7 @@ const done = () => {
   emit({
     type: 'result', subtype: 'success', is_error: false,
     result: mode === 'ok' ? 'done: wrote made-by-worker.txt' : 'nothing to do',
-    num_turns: 2, session_id: 'fake-session',
+    num_turns: 2, session_id: sid,
     total_cost_usd: 0.01,
     usage: { input_tokens: 10, output_tokens: 5 },
   })
@@ -41,27 +53,27 @@ const done = () => {
 }
 
 if (mode === 'slow') {
-  emit({ type: 'system', subtype: 'init', session_id: 'fake-session', model: 'fake', cwd: process.cwd(), tools: ['Write'] })
+  emit({ type: 'system', subtype: 'init', session_id: sid, model: 'fake', cwd: process.cwd(), tools: ['Write'] })
   setTimeout(done, 5000)
 } else if (mode === 'notlogged') {
-  emit({ type: 'system', subtype: 'init', session_id: 'fake-session', model: 'fake', cwd: process.cwd(), tools: [] })
+  emit({ type: 'system', subtype: 'init', session_id: sid, model: 'fake', cwd: process.cwd(), tools: [] })
   emit({
     type: 'assistant',
     message: { role: 'assistant', content: [{ type: 'text', text: 'Not logged in · Please run /login' }] },
   })
   emit({
     type: 'result', subtype: 'success', is_error: true,
-    result: 'Not logged in · Please run /login', num_turns: 1, session_id: 'fake-session',
+    result: 'Not logged in · Please run /login', num_turns: 1, session_id: sid,
     total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 },
   })
   process.exit(0)
 } else if (mode === 'fail') {
-  emit({ type: 'system', subtype: 'init', session_id: 'fake-session', model: 'fake', cwd: process.cwd(), tools: [] })
+  emit({ type: 'system', subtype: 'init', session_id: sid, model: 'fake', cwd: process.cwd(), tools: [] })
   process.stderr.write('boom: something went wrong\n')
   process.exit(1)
 } else {
   emit({
-    type: 'system', subtype: 'init', session_id: 'fake-session', model: 'fake',
+    type: 'system', subtype: 'init', session_id: sid, model: 'fake',
     cwd: process.cwd(), tools: ['Bash', 'Edit', 'Write'],
   })
   emit({
@@ -75,6 +87,8 @@ if (mode === 'slow') {
     },
   })
   if (mode === 'ok') writeFileSync('made-by-worker.txt', 'written by the worker\n')
+  // 续修演练：第一轮“没修好”（不写 fixed.txt），带 --resume 回来那一轮才真修
+  if (process.env.FAKE_CLAUDE_FIX && resumeId) writeFileSync('fixed.txt', 'now fixed\n')
   // 也让演示/测试能看到“改已有文件”的 diff（新增文件时 diff 只有 + 行）
   if (mode === 'ok' && process.env.FAKE_CLAUDE_TOUCH) {
     for (const f of process.env.FAKE_CLAUDE_TOUCH.split(',')) {

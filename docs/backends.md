@@ -160,6 +160,37 @@ worker 说「改好了」是自述。能收的证据只有两样：盘上的 dif
 失败时模型拿到的不只是 `exit 1`，还有输出尾巴和一句「这不算完成：代码在盘上，
 但测试没过」。不写这句，它就会跟用户说「改好了」。
 
+## 续话与续修
+
+两件不同的事，共用一件事：**同一个 agent 得记得自己上一轮干了什么**。
+
+**续话**：`call_agent({ agent: 'claude', task: '接着把剩下的改完', resume: true })`。
+uh 从事件里找回这个 agent 在同一个分支/目录上最近一次的 `session_id`，用各家自己的方式续：
+
+| | 怎么续 |
+|---|---|
+| claude | `--resume <session_id>` |
+| codex | `codex exec … resume <thread_id> <prompt>`（全局 flag 必须在 `resume` **之前**） |
+| dsh | `--session-id <session_id>`（未知 id 直接报错，不会悄悄开新会话） |
+
+**续修**：`max_rounds: 2..3`。跑完测试，红了就**续话**把失败交回去让它自己修，最多再跑
+`max_rounds - 1` 轮。为什么必须续话而不是重开：重开的 agent 不知道自己上一轮干了什么，
+只能把仓库再读一遍，然后常常换个地方又改坏一处。
+
+给它的那段反馈不是“测试没过”，而是原任务的复述 + 命令 + 退出码 + 输出尾巴（末 3000 字）
++ 一句「只改必要的地方，别再重写已经能用的部分，改完让测试结果说话」。
+
+事件上看得出来：
+
+```
+↻ 第 2 轮 · 测试没过，让它接着改
+✓ claude 完成 · 第2轮 · 续 · 2 轮 · 改了 2 个文件
+✓ 测试通过 · npm test · 0.1s
+```
+
+`agent/finished` 带 `round`（1 起）和 `resumed`，另有 `worker/retry {worker, round, reason, command, session_id, branch}`。
+`max_rounds` 用完还红就停在那一轮，报告照旧写「这不算完成」——不会假装绿了。
+
 ## 合并：闸门先于 git
 
 `POST /api/worker-merge`，界面上是分支面板头部的「合并」。顺序不能反：

@@ -591,6 +591,11 @@ function printEvent(kind: string, p: Record<string, unknown>): void {
       console.log(`  ⚙ ${p.tool as string}: ${detail.replace(/\s+/g, ' ').slice(0, 110)}`)
       break
     }
+    case 'worker/retry': {
+      // 续修是“同一个人接着上一轮的会话再改一趟”，不是新派一个活：措辞要能看出来
+      console.log(`  ↻ 第 ${String(p.round ?? 2)} 轮：测试没过，让它接着上一轮的会话再修`)
+      break
+    }
     case 'verification/ran': {
       // uh 自己跑的测试，和模型说“我验过了”不是一回事，界面上要能分开认
       const okv = p.ok === true

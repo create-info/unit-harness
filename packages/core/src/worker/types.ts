@@ -29,6 +29,11 @@ export interface WorkerResult {
 export interface WorkerRunOptions {
   task: string
   cwd: string
+  /**
+   * 接着上一次的会话说。这是“同一个 agent 记住它为什么这么改”的唯一办法：
+   * 重新起一个进程，它对自己上一轮做的事一无所知，只能把整个仓库再读一遍。
+   */
+  resumeSessionId?: string
   model?: string
   timeoutMs?: number
   signal?: AbortSignal

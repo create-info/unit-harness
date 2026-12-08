@@ -39,6 +39,8 @@ export const SESSION_KINDS = [
   'worker/discarded',
   // 合并也是事实：哪个分支、合成了哪个 commit、原来几棵树里少了哪一棵
   'worker/merged',
+  // 续修：测试没过，同一个 agent 接着上一轮的会话再改一遍
+  'worker/retry',
   'protocol/received', 'protocol/sent',
   'error',
 ] as const
@@ -66,6 +68,7 @@ const REQUIRED: Partial<Record<SessionKind, string[]>> = {
   'plan/updated': ['steps'],
   'worker/discarded': ['branch'],
   'worker/merged': ['branch', 'commit'],
+  'worker/retry': ['worker', 'round'],
   'error': ['message'],
   'llm/request': ['model'],
   'llm/response': ['model', 'usage'],
