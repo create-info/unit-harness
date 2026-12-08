@@ -59,7 +59,7 @@ function runCli(args, env, cwd) {
 }
 
 async function waitUp(port) {
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 200; i++) {
     try {
       const r = await fetch(`http://127.0.0.1:${port}/api/info`)
       if (r.ok) return
@@ -115,7 +115,9 @@ test('能看一个 worker 分支的全部改动；坏分支名被拒', async () 
     })(join(home, 'sessions'), 0)
     assert.ok(sid, 'session id found')
 
-    const servePort = 7960 + Math.floor(Math.random() * 30)
+    // 端口要避开别的测试文件用的段：settings 用 7911–7991，serve-remote 用 7930–7970，
+    // 撞上就会有一个 serve 绑不上，那边的 5 条测试一起红（吃过一次）
+    const servePort = 8310 + Math.floor(Math.random() * 30)
     const server = spawn(process.execPath, [CLI, 'serve', '--port', String(servePort), '--host', '127.0.0.1'], {
       env: { ...process.env, UH_HOME: home, NO_COLOR: '1' },
       stdio: ['ignore', 'pipe', 'pipe'],

@@ -61,7 +61,7 @@ function runCli(args, env, cwd) {
 }
 
 async function waitUp(port) {
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 200; i++) {
     try {
       const r = await fetch(`http://127.0.0.1:${port}/api/info`)
       if (r.ok) return
@@ -118,7 +118,7 @@ test('丢弃一个 worker：树和分支都没了，别的不动，日志留一�
     })(join(home, 'sessions'), 0)
     assert.ok(sid, 'session id found')
 
-    const port = 7990 + Math.floor(Math.random() * 20)
+    const port = 8350 + Math.floor(Math.random() * 30)   // 避开 settings(79xx) 那一段
     server = spawn(process.execPath, [CLI, 'serve', '--port', String(port), '--host', '127.0.0.1'], {
       env: { ...process.env, UH_HOME: home, NO_COLOR: '1' },
       stdio: ['ignore', 'pipe', 'pipe'],

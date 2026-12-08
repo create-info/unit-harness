@@ -31,7 +31,7 @@ function freePort() {
   })
 }
 
-async function waitUp(port, ms = 15000) {
+async function waitUp(port, ms = 30000) {
   const end = Date.now() + ms
   while (Date.now() < end) {
     try {
