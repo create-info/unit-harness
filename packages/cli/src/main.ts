@@ -49,7 +49,7 @@ function fail(msg: string, code = 1): never {
   process.exit(code)
 }
 
-const VALUE_FLAGS = new Set(['--model', '--base-url', '--api-key', '--max-steps', '--provider', '--max-context', '--image', '--port', '--key', '--host', '--set'])
+const VALUE_FLAGS = new Set(['--model', '--base-url', '--api-key', '--max-steps', '--provider', '--max-context', '--image', '--port', '--key', '--host', '--set', '--backend'])
 
 function flag(name: string): string | undefined {
   const i = argv.indexOf(`--${name}`)
@@ -1236,7 +1236,7 @@ async function cmdRun(task?: string): Promise<void> {
   }
 
   if (!task) {
-    fail('usage: uh run "<task>" [--continue] [--model M] [--base-url U] [--api-key K] [--max-steps N]')
+    fail('usage: uh run "<task>" [--continue] [--model M] [--base-url U] [--api-key K] [--max-steps N] [--backend native|./x.mjs]')
   }
   const maxStepsRaw = flag('max-steps')
   const images = loadImages()
@@ -1257,6 +1257,9 @@ async function cmdRun(task?: string): Promise<void> {
       ...(maxStepsRaw ? { maxSteps: Number(maxStepsRaw) } : {}),
       ...(argv.includes('--no-plan') ? { plan: false } : {}),
       ...(flag('max-context') ? { maxContextTokens: Number(flag('max-context')) } : {}),
+      // 谁推进这次 run：native（默认）或一个 backend 模块。起跑前就校验形状，
+      // 换个不合格的实现不会跑到一半才发现
+      ...(flag('backend') ? { backend: flag('backend')! } : {}),
     })
     console.log('')
     console.log('--- answer ---')

@@ -7,6 +7,9 @@
 
 export const SESSION_KINDS = [
   'session/start', 'session/resumed', 'session/compacted',
+  // 这一轮是谁推进的：native（自己的 loop）还是外部 backend。
+  // 必须落日志：同一个会话里两次 run 换过 driver 的话，事后追责要靠这一条
+  'run/started',
   'session/end',
   'session/interrupted',
   'checkpoint/created', 'checkpoint/restored', 'checkpoint/file',
@@ -40,6 +43,7 @@ export type EventSource = 'agent' | 'user' | 'environment' | 'hook'
 
 const REQUIRED: Partial<Record<SessionKind, string[]>> = {
   'session/start': ['workspace', 'harness_version'],
+  'run/started': ['backend', 'role'],
   'session/end': ['reason'],
   'session/interrupted': ['steps'],
   // 日志式 checkpoint：没有 commit。这里的 label 说明这一批改动是怎么来的

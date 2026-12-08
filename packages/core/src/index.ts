@@ -2,6 +2,12 @@ export * from './types.ts'
 export { resolveContextWindow, compactThreshold, windowFromModelEntry, DEFAULT_CONTEXT_WINDOW, COMPACT_AT_RATIO } from './llm/window.ts'
 export type { ReportedWindow } from './llm/window.ts'
 export { Harness } from './harness.ts'
+// backend 面：谁推进一次 run。native 只是其中一个实现，不是特权路径
+export { loadBackend, NATIVE_CAPS } from './backend/load.ts'
+export type {
+  AgentBackend, BackendBridge, BackendCaps, BackendResult,
+  BackendRole, BackendRunRequest, BackendSpec,
+} from './backend/types.ts'
 export type { HarnessOptions, LoadedPlugin, LogLevel } from './harness.ts'
 export { probeIsolation, describeIsolation } from './sandbox/probe.ts'
 export { EventStore } from './evidence/store.ts'

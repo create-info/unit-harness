@@ -25,7 +25,7 @@ import { normalizeBudget, type BudgetConfig } from './agent/budget.ts'
 import { runAgent } from './agent/loop.ts'
 import type { AgentDeps } from './agent/loop.ts'
 import { snapshotDir, diffSnapshots, collectArtifacts, sha256File } from './artifact/snapshot.ts'
-import type { Artifact } from './artifact/snapshot.ts'
+import type { Artifact, Snapshot } from './artifact/snapshot.ts'
 import { inferAssertions, runAssertion } from './verify/assertions.ts'
 import type { AssertionOutcome } from './verify/assertions.ts'
 import fsSync from 'node:fs'
@@ -34,9 +34,12 @@ import nodePath from 'node:path'
 import { buildSystemPrompt } from './agent/prompt.ts'
 import type { RunResult } from './agent/loop.ts'
 import type { SessionEvent, SessionMeta } from './evidence/store.ts'
+import { SESSION_KINDS } from './evidence/kinds.ts'
 import type { EventSource, SessionKind } from './evidence/kinds.ts'
 import { createHash } from 'node:crypto'
 import { buildLandlockArgv, findLandlockHelper } from './sandbox/landlock.ts'
+import { loadBackend, NATIVE_CAPS } from './backend/load.ts'
+import type { AgentBackend, BackendBridge, BackendCaps, BackendResult } from './backend/types.ts'
 import type { LandlockHelper } from './sandbox/landlock.ts'
 import { findBwrap, buildBwrapArgv } from './sandbox/bwrap.ts'
 import { buildSeatbeltProfile, findSeatbelt } from './sandbox/seatbelt.ts'
@@ -158,6 +161,11 @@ export interface HarnessOptions {
 export interface RunTaskOptions {
   task: string
   /**
+   * 谁推进这次 run：'native'（默认，自己的 loop）| 本地文件 | npm 包。
+   * worker 角色（被 native 当工具调用）不由这里指定——那条路在 tools 里。
+   */
+  backend?: string
+  /**
    * 界面上该显示的原话（不含 @文件内容、技能正文、MCP 交代）。
    * 不给就用 task —— 日志里记的仍是完整任务，模型看到的不变。
    */
@@ -217,6 +225,9 @@ export class Harness {
   private readonly toolRegistry = new Map<string, ToolDefinition>()
   private readonly hookRegistry: HookRegistration[] = []
   private readonly services = new Map<string, unknown>()
+  /** 这一轮是哪个 backend 在跑。默认 native；runTask 结束时复位 */
+  private backendId = 'native'
+  private backendCaps: BackendCaps = NATIVE_CAPS
   /** 这一轮写过的文件，等轮末封成一条 checkpoint/created */
   private pendingEdits: string[] = []
   /**
@@ -552,8 +563,31 @@ export class Harness {
     this.ev('verification/asserted', { assertion, result, detail: detail ?? null }, 'environment')
   }
 
-  /** 当前生效的隔离方式说明，供 UI/日志展示 */
+  /**
+   * 当前生效的执行边界说明，供 UI/日志展示。
+   *
+   * 换 backend 之后这句话必须变：外部 backend 的命令不经过我们的沙箱，
+   * 如果能拦审批却写“审批门生效”，界面就在替一个不存在的能力背书。
+   */
   describeEnforcement(): string {
+    const base = this.isolationSummary()
+    if (this.backendId === 'native') return base
+    const c = this.backendCaps
+    const notes = [
+      `backend ${this.backendId}`,
+      c.approvals === 'gate'
+        ? 'approvals via uh gate'
+        : `approvals NOT gated by uh (${c.approvals})`,
+      c.toolSurface === 'native'
+        ? 'tools via uh sandbox'
+        : 'commands run by the backend — uh sandbox does not apply to them',
+      c.structured ? 'structured events' : 'screen-captured events (cannot be supervised)',
+    ]
+    return `${base} · ${notes.join('; ')}`
+  }
+
+  /** 隔离方式本身（与 backend 无关的那部分） */
+  private isolationSummary(): string {
     if (this.bwrap) {
       return `bwrap via ${this.bwrap.path}; writes limited to ${this.workspace}; ` +
         'credential dirs (.ssh/.aws/.gnupg/.npmrc/...) masked with empty tmpfs'
@@ -1178,7 +1212,58 @@ export class Harness {
    * 跑一次 agent 任务：模型在沙箱护甲里自主决定步骤，每步落事件。
    * 这是 harness 唯一"对外的主入口"。
    */
+  /**
+   * 一次 run 的外壳：与 backend 无关的部分全在这里。
+   *
+   * 顺序是刻意的——快照必须在 backend 动手**之前**拍，否则“这次改了什么”会把
+   * 上一轮的尾巴也算进来；hooks 每次现读，改了 hooks.json 不用重启。
+   */
   async runTask(o: RunTaskOptions): Promise<RunTaskOutcome> {
+    const backend = await loadBackend(o.backend, this.nativeBackend())
+    const caps = backend.caps()
+    this.backendId = backend.id
+    this.backendCaps = caps
+    if (caps.approvals !== 'gate' || caps.toolSurface !== 'native') {
+      this.log('warn', `backend ${backend.id}: ${this.describeEnforcement()}`)
+    }
+    this.ev('run/started', {
+      backend: backend.id,
+      role: backend.role,
+      approvals: caps.approvals,
+      tool_surface: caps.toolSurface,
+      structured: caps.structured,
+    }, 'environment')
+
+    const before = o.verify === false ? null : snapshotDir(this.workspace)
+    // 每次 run 重新读配置：改了 hooks.json 不用重启
+    this.hooks = loadHooks(this.workspace)
+
+    let result: BackendResult
+    try {
+      result = await backend.run({ spec: o, harness: this.backendBridge(backend) })
+    } finally {
+      this.backendId = 'native'
+      this.backendCaps = NATIVE_CAPS
+    }
+
+    // 形状不对的 backend 会让后面每一步拿到 undefined，报出来的错和真正的原因
+    // 差着十万八千里。在这里拦住，并直接点名是哪个 backend 没守约。
+    if (!result || typeof result.text !== 'string' || typeof result.steps !== 'number' || !result.usage) {
+      throw new Error(
+        `E_BACKEND_RESULT: backend "${backend.id}" did not return { text, steps, usage, stoppedBy }`,
+      )
+    }
+
+    return this.finishRun(result as RunResult, before)
+  }
+
+  /**
+   * native backend：自己的 loop。
+   *
+   * 它是“能力不变”的基准——外部 backend 只是多一个 driver，不许改变这一条路上
+   * 的工具面、审批口、检查点语义。
+   */
+  private async runNativeLoop(o: RunTaskOptions): Promise<RunResult> {
     const provider = await resolveProvider({
       ...(o.provider ? { provider: o.provider } : {}),
       ...(o.model ? { model: o.model } : {}),
@@ -1241,11 +1326,6 @@ export class Harness {
         }, 'environment')
       }
     }
-
-    const before = o.verify === false ? null : snapshotDir(this.workspace)
-
-    // 每次 run 重新读配置：改了 hooks.json 不用重启
-    this.hooks = loadHooks(this.workspace)
 
     const makeSpawnerSelf = this
     function makeSpawner(level: number) {
@@ -1518,6 +1598,16 @@ export class Harness {
       },
     )
 
+    return result
+  }
+
+  /**
+   * 所有 backend 共用的收尾：封检查点、落 state.json、登记产物、跑断言。
+   *
+   * 这一段必须共用。谁跑的都一样要对得起来——“这次改了什么”“能不能回滚”
+   * 不能因为换了个 driver 就换个答案。那正是参考产品最薄、我们最该守住的地方。
+   */
+  private async finishRun(result: RunResult, before: Snapshot | null): Promise<RunTaskOutcome> {
     // 封这一轮的 checkpoint。放在这里而不是 recordEdit 里：
     // 一次改动属于哪一轮由外层决定，编辑器自己不知道 turn 的边界。
     // 中断和预算停下也要封——已经写下去的文件必须能回滚。
@@ -1611,6 +1701,81 @@ export class Harness {
     }
 
     return { ...result, artifacts, verifications }
+  }
+
+  /**
+   * native backend：把自己的 loop 包成一个 backend 对象。
+   *
+   * 包一层而不是“if (id === 'native') 走另一条路”，是因为两条路一定会分叉：
+   * 分叉之后外部 backend 就悄悄少了检查点和产物归属，而那恰恰是我们的卖点。
+   */
+  private nativeBackend(): AgentBackend {
+    return {
+      id: 'native',
+      role: 'driver',
+      caps: () => NATIVE_CAPS,
+      run: async (req) => this.runNativeLoop(req.spec as unknown as RunTaskOptions),
+    }
+  }
+
+  /**
+   * 外部 backend 能摸到的全部东西。
+   *
+   * 刻意很小：给它的是受约束的执行面，不是 Harness 实例。否则每个 backend 都会
+   * 慢慢长出对私有状态的依赖，下一次改内核就得同时改三个第三方适配器。
+   */
+  private backendBridge(backend: AgentBackend): BackendBridge {
+    return {
+      id: backend.id,
+      workspace: this.workspace,
+      caps: this.backendCaps,
+      signal: this.abortCtl.signal,
+      ev: (kind, payload) => {
+        if (!(SESSION_KINDS as readonly string[]).includes(kind)) {
+          // 未登记的 kind 写进日志，一个 "我全支持" 的 backend 就能往证据链里
+          // 塞任意形状的事件，回放和断言都会跟着一起坏
+          this.log('warn', `backend ${backend.id} emitted unregistered event "${kind}" — dropped`)
+          return
+        }
+        this.ev(kind as SessionKind, payload, 'agent')
+      },
+      log: (m) => this.log('info', `[${backend.id}] ${m}`),
+      exec: async (argv, opts) => {
+        const r = await this.exec({
+          argv: [argv[0] ?? '', ...argv.slice(1)] as [string, ...string[]],
+          ...(opts?.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
+          signal: this.abortCtl.signal,
+          source: 'model',
+        })
+        return { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr, isolation: r.isolation }
+      },
+      readFile: (rel) => {
+        try {
+          return fsSync.readFileSync(this.safeJoin(rel), 'utf8')
+        } catch {
+          return null
+        }
+      },
+      writeFile: (rel, content) => {
+        this.refuseIfReadOnly(rel)
+        const abs = this.safeJoin(rel)
+        const before = readMaybe(abs)
+        fsSync.mkdirSync(nodePath.dirname(abs), { recursive: true })
+        fsSync.writeFileSync(abs, content)
+        this.recordEdit(rel, before, Buffer.from(content, 'utf8'))
+      },
+      // 一次取一条：一条插话只该被应用一次。全取走再丢给 backend，
+      // 它中途崩了这些话就永远没人看见
+      steer: () => this.steerQueue.shift()?.text ?? null,
+      // 日预算还在就用日预算的余量；没设日预算就是「这一轮还剩多少」
+      budgetLeft: () => {
+        const b = this.budget()
+        const perDay = b.perDay ?? 0
+        const perRun = b.perRun ?? 0
+        if (perDay > 0) return Math.max(0, perDay - this.todayUsage())
+        return perRun > 0 ? perRun : 0
+      },
+    }
   }
 
   /** 沙箱内需要只读放行的目录：静态工具链 + 本次实际执行的程序所在树 */
