@@ -184,3 +184,72 @@ test('不是 git 仓库时不假装隔离：照跑，但不出现分支', async 
     server.close()
   }
 })
+
+test('模型顺手给个 cwd: "." 不能把隔离关掉——那是“在仓库里干活”，不是“别建树”', async () => {
+  const repo = makeRepo()
+  const home = mkdtempSync(join(tmpdir(), 'uh-dispatch-dot-'))
+  // 真机上 qwen 就是这么写的：每个任务都带一个 cwd，隔离悄悄没了，
+  // 两个 worker 抢同一个目录，日志还写着「各一棵 git 树」
+  const server = startMock({
+    tasks: [
+      { agent: 'claude', task: 'fix the parser', cwd: '.' },
+      { agent: 'claude', task: 'fix the tests', cwd: './' },
+    ],
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  const port = server.address().port
+
+  try {
+    const res = await runCli(
+      ['run', 'split the work', '--workspace', repo, '--base-url', `http://127.0.0.1:${port}/v1`,
+        '--model', 'mock', '--max-steps', '3', '--allow-unconfined', '--yes'],
+      { UH_HOME: home, UH_CLAUDE_BIN: FAKE_CLAUDE, FAKE_CLAUDE_MODE: 'ok' },
+      repo,
+    )
+    assert.equal(res.code, 0, `${res.out}\n${res.err}`)
+
+    const branches = git(repo, ['branch', '--list', 'uh/*']).split('\n').filter(Boolean)
+    assert.equal(branches.length, 2, `cwd "." must not disable isolation:\n${branches.join('\n')}`)
+
+    const evs = eventsOf(home)
+    const call = evs.find((e) => e.kind === 'tool/call' && e.payload.tool === 'dispatch_agents')
+    assert.equal(call.payload.isolated, true, 'the log says what actually happened')
+
+    // 工作区自己一个文件都不该多出来：改动只在树里
+    assert.ok(!existsSync(join(repo, 'made-by-worker.txt')), 'the workspace stays clean')
+  } finally {
+    server.close()
+  }
+})
+
+test('worker 跑到树外面写：要报出来，不能假装“各一棵树互不影响”', async () => {
+  const repo = makeRepo()
+  const home = mkdtempSync(join(tmpdir(), 'uh-dispatch-stray-'))
+  const server = startMock({ tasks: [{ agent: 'claude', task: 'fix the parser' }] })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  const port = server.address().port
+
+  try {
+    const res = await runCli(
+      ['run', 'delegate', '--workspace', repo, '--base-url', `http://127.0.0.1:${port}/v1`,
+        '--model', 'mock', '--max-steps', '3', '--allow-unconfined', '--yes'],
+      {
+        UH_HOME: home, UH_CLAUDE_BIN: FAKE_CLAUDE, FAKE_CLAUDE_MODE: 'ok',
+        // 树在 .uh/worktrees/<tag>，往上三级就是仓库根
+        FAKE_CLAUDE_STRAY: '../../../STRAY.txt',
+      },
+      repo,
+    )
+    assert.equal(res.code, 0, `${res.out}\n${res.err}`)
+
+    const evs = eventsOf(home)
+    const stray = evs.find((e) => e.kind === 'worker/stray-writes')
+    assert.ok(stray, 'the escape is recorded as an event')
+    assert.ok(stray.payload.files.some((f) => f.includes('STRAY.txt')))
+
+    const out = evs.find((e) => e.kind === 'tool/output' && e.payload.tool === 'dispatch_agents')
+    assert.match(String(out.payload.output), /主工作区/, 'the report says where it landed')
+  } finally {
+    server.close()
+  }
+})

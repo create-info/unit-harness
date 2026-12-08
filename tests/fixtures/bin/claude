@@ -89,6 +89,12 @@ if (mode === 'slow') {
   if (mode === 'ok') writeFileSync('made-by-worker.txt', 'written by the worker\n')
   // 续修演练：第一轮“没修好”（不写 fixed.txt），带 --resume 回来那一轮才真修
   if (process.env.FAKE_CLAUDE_FIX && resumeId) writeFileSync('fixed.txt', 'now fixed\n')
+  // 弄红测试的 worker：白盒测试“这次红是 worker 造成的”这条判据
+  if (process.env.FAKE_CLAUDE_BREAK) writeFileSync('bad.txt', 'broke it\n')
+  // 越界：worker 的 cwd 是树，但它照样能按相对路径写回仓库根（真机上 dsh 就这么干了）
+  if (process.env.FAKE_CLAUDE_STRAY) {
+    try { writeFileSync(process.env.FAKE_CLAUDE_STRAY, 'stray write from the worker\n') } catch { /* 无所谓 */ }
+  }
   // 也让演示/测试能看到“改已有文件”的 diff（新增文件时 diff 只有 + 行）
   if (mode === 'ok' && process.env.FAKE_CLAUDE_TOUCH) {
     for (const f of process.env.FAKE_CLAUDE_TOUCH.split(',')) {

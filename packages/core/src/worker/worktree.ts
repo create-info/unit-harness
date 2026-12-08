@@ -68,11 +68,20 @@ export async function createWorktree(
     uniquePath = `${path}-${i}`
   }
 
-  const r = await git(repo, ['worktree', 'add', '-b', unique, uniquePath, opts.base ?? 'HEAD'])
-  if (r.code !== 0) {
-    return { error: `git worktree add failed: ${(r.err || r.out).trim().split('\n').slice(-2).join(' ').slice(0, 300)}` }
+  // 两次派活可能**同时**进来（模型一个回合里连调两次 dispatch，tag 撞在一起），
+  // 那时上面的查重两边都通过，真正 add 的时候才有一个报 “分支已存在”。
+  // 这种失败必须重试换名字：退化成“在工作区里跑”就是两个 agent 抢同一个目录。
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const r = await git(repo, ['worktree', 'add', '-b', unique, uniquePath, opts.base ?? 'HEAD'])
+    if (r.code === 0) return { path: uniquePath, branch: unique, repo }
+    const msg = (r.err || r.out).trim()
+    const clash = /already exists|已经存在|missing but already registered|already registered/i.test(msg)
+    if (!clash) return { error: `git worktree add failed: ${msg.split('\n').slice(-2).join(' ').slice(0, 300)}` }
+    const suffix = `${Date.now().toString(36).slice(-4)}${attempt}`
+    unique = `${branch}-${suffix}`
+    uniquePath = `${path}-${suffix}`
   }
-  return { path: uniquePath, branch: unique, repo }
+  return { error: 'git worktree add failed: 连续几次都撞名，放弃建树' }
 }
 
 export interface DiffStat {

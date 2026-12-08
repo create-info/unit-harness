@@ -1400,14 +1400,20 @@ export async function startServer(opts: ServeOptions = {}): Promise<{
         }
 
         // 2) 闸门：这棵树验过没有、过没过
-        let verified: { ok?: boolean; command?: string; exit_code?: number | null } | undefined
+        let verified: { ok?: boolean; command?: string; exit_code?: number | null; preExisting?: boolean } | undefined
         for (const e of store.read(sessionId)) {
           const p = e.payload as Record<string, unknown>
           if (e.kind === 'verification/ran' && p.branch === branch) {
-            verified = { ok: p.ok === true, command: String(p.command ?? ''), exit_code: (p.exit_code as number | null) ?? null }
+            verified = {
+              ok: p.ok === true,
+              command: String(p.command ?? ''),
+              exit_code: (p.exit_code as number | null) ?? null,
+              // 基线就红的仓库：这条红不是这棵树弄出来的，不该冻住合并
+              preExisting: p.pre_existing === true,
+            }
           }
         }
-        if (verified && verified.ok === false) {
+        if (verified && verified.ok === false && !verified.preExisting) {
           json(res, 409, {
             error: `测试没过（${verified.command} · exit ${verified.exit_code ?? '?'}），不能合并。` +
               '要么让它修好，要么把这棵树丢掉——没有第三种。',

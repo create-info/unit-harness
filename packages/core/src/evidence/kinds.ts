@@ -30,6 +30,8 @@ export const SESSION_KINDS = [
   // 模型自己声称验过 vs uh 真的跑了测试：两件事必须分开记，
   // 否则事后看日志分不清"它说过了"和"真的过了"
   'verification/asserted', 'verification/ran',
+  // 派活之前先跑一遍：这条红是仓库本来就有的，还是 worker 弄出来的
+  'verification/baseline',
   'recipe/started', 'recipe/checked',
   'approval/requested', 'approval/resolved',
   'hook/execution',
@@ -41,6 +43,8 @@ export const SESSION_KINDS = [
   'worker/merged',
   // 续修：测试没过，同一个 agent 接着上一轮的会话再改一遍
   'worker/retry',
+  // worker 跑到自己的树外面去了：树是 cwd，不是沙箱，越界必须留痕
+  'worker/stray-writes',
   'protocol/received', 'protocol/sent',
   'error',
 ] as const
@@ -63,12 +67,14 @@ const REQUIRED: Partial<Record<SessionKind, string[]>> = {
   'tool/result': ['tool', 'status', 'isolation'],
   'verification/asserted': ['assertion', 'result'],
   'verification/ran': ['command', 'ok'],
+  'verification/baseline': ['command', 'ok'],
   'hook/execution': ['hook_name', 'event', 'decision'],
   'artifact/emitted': ['path', 'sha256', 'source'],
   'plan/updated': ['steps'],
   'worker/discarded': ['branch'],
   'worker/merged': ['branch', 'commit'],
   'worker/retry': ['worker', 'round'],
+  'worker/stray-writes': ['files'],
   'error': ['message'],
   'llm/request': ['model'],
   'llm/response': ['model', 'usage'],

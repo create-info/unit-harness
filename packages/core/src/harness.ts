@@ -271,6 +271,8 @@ export class Harness {
    * 归属只能靠它：快照只知道"目录里多了什么"，不知道是谁放的。
    */
   private writtenThisRun = new Set<string>()
+  /** worker 编号：跨多次派活递增，否则日志里会出现两个「dsh#1」，事后分不清谁是谁 */
+  private workerSeq = 0
   /**
    * 每条命令的执行窗口 [start, end]（毫秒）。
    *
@@ -1292,7 +1294,7 @@ export class Harness {
               properties: {
                 agent: { type: 'string', enum: this.workerList.map((w) => w.name) },
                 task: { type: 'string', description: 'goal + files in play + definition of done' },
-                cwd: { type: 'string', description: 'run in this workspace subdirectory instead of a worktree' },
+                cwd: { type: 'string', description: 'run in this workspace subdirectory **in place** (no worktree, so it can collide with other tasks); omit it in a git repo — each task then gets its own worktree' },
                 model: { type: 'string' },
                 timeout_s: { type: 'number' },
                 resume: { type: 'boolean', description: 'continue that agent\'s previous session in this directory' },
@@ -1870,6 +1872,7 @@ export class Harness {
       task,
       dir,
       label: relDir,
+      // 单发不带序号：界面和日志里就叫「claude」；序号只用来区分同一次派活里的多个
       tag: `worker:${agent}`,
       worktree: null,
       ...(typeof args.model === 'string' && args.model ? { model: args.model } : {}),
@@ -1901,7 +1904,9 @@ export class Harness {
       .map((t) => ({
         agent: String(t.agent ?? '').trim(),
         task: String(t.task ?? '').trim(),
-        ...(typeof t.cwd === 'string' && t.cwd.trim() ? { cwd: t.cwd.trim() } : {}),
+        // 「cwd 给了」不等于「要放弃隔离」：模型十次有九次会写个 "." 或工作区根，
+        // 那只是“在仓库里干活”，不该因此退化成和别的 worker 抢同一个目录
+        ...(typeof t.cwd === 'string' && t.cwd.trim() && !this.isWorkspaceRoot(t.cwd.trim()) ? { cwd: t.cwd.trim() } : {}),
         ...(typeof t.model === 'string' && t.model ? { model: t.model } : {}),
         ...(typeof t.timeout_s === 'number' && t.timeout_s > 0 ? { timeoutMs: t.timeout_s * 1000 } : {}),
       }))
@@ -1927,12 +1932,6 @@ export class Harness {
 
     const startedAt = Date.now()
     const tagBase = (this.session?.id ?? 'run').slice(-6)
-    const callEv = this.ev('tool/call', {
-      tool: 'dispatch_agents', name: 'dispatch_agents',
-      count: tasks.length,
-      workers: tasks.map((t) => t.agent),
-      isolated: gitReady,
-    }, 'agent')
 
     // 先把树建好再一起开跑：一边建树一边起 worker，会有一个跑在还没建完的目录里
     const plans: Array<{ dir: string; worktree: { path: string; branch: string } | null; label: string; note?: string }> = []
@@ -1955,6 +1954,22 @@ export class Harness {
       plans.push({ dir, worktree: null, label })
     }
 
+    // 事件里的 isolated 记**实际结果**，不是意图：屏幕上那句「各一棵 git 树」必须是真的。
+    // 真机第一次跑就吃了这个亏——模型顺手给了 cwd，隔离悄悄没了，日志还写着“各一棵树”。
+    const isolatedNow = plans.length > 0 && plans.every((p) => p.worktree !== null)
+    const callEv = this.ev('tool/call', {
+      tool: 'dispatch_agents', name: 'dispatch_agents',
+      count: tasks.length,
+      workers: tasks.map((t) => t.agent),
+      isolated: isolatedNow,
+      ...(isolatedNow ? {} : { isolation_note: gitReady ? '部分任务没建成树（见报告）' : '工作区不是 git 仓库，全在主目录里跑' }),
+    }, 'agent')
+
+    // worker 的 cwd 是树，但树只是“从哪跑”，不是沙箱：真机上 dsh 直接按绝对路径
+    // 把仓库根的 left.js 也改了。派活前后各拍一张工作区快照，越界的改动要报出来，
+    // 否则“各一棵树、互不覆盖”就成了谎话。
+    const wsBefore = isolatedNow ? snapshotDir(this.workspace) : null
+
     const runs = await Promise.all(tasks.map((t, i) => {
       const plan = plans[i] as typeof plans[number]
       return this.executeWorkerTask({
@@ -1962,7 +1977,7 @@ export class Harness {
         task: t.task,
         dir: plan.dir,
         label: plan.label,
-        tag: `worker:${t.agent}#${i + 1}`,
+        tag: `worker:${t.agent}#${++this.workerSeq}`,
         worktree: plan.worktree,
         ...(t.model ? { model: t.model } : {}),
         ...(t.timeoutMs ? { timeoutMs: t.timeoutMs } : {}),
@@ -1971,12 +1986,28 @@ export class Harness {
       })
     }))
 
+    const strays: string[] = []
+    if (wsBefore) {
+      const wsAfter = snapshotDir(this.workspace)
+      const d = diffSnapshots(wsBefore, wsAfter)
+      for (const f of [...d.added, ...d.modified, ...d.removed]) {
+        if (f.startsWith('.uh/')) continue
+        strays.push(f)
+      }
+      if (strays.length) {
+        this.ev('worker/stray-writes', { files: strays.slice(0, 20), count: strays.length }, 'environment', callEv?.id ?? null)
+      }
+    }
+
     const okCount = runs.filter((r) => r.ok).length
-    const tested = runs.filter((r) => r.verify?.ran)
+    const tested = runs.filter((r) => r.verify?.ran && !r.verify.preExisting)
     const passed = tested.filter((r) => r.verify?.ok).length
+    const preRed = runs.filter((r) => r.verify?.ran && r.verify.preExisting).length
     const lines = runs.map((r, i) => {
       const verdict = r.verify?.ran
-        ? (r.verify.ok ? ' · 测试过' : r.verify.timedOut ? ' · 测试超时' : ' · 测试没过')
+        ? (r.verify.ok ? ' · 测试过'
+          : r.verify.preExisting ? ' · 基线红（不是它弄的）'
+            : r.verify.timedOut ? ' · 测试超时' : ' · 测试没过')
         : ''
       const head = `${i + 1}. ${r.agent} ${r.ok ? '✓' : '✗'} ${(r.durationMs / 1000).toFixed(1)}s` +
         `${r.rounds && r.rounds > 1 ? ` · 续修 ${r.rounds - 1} 轮` : ''}` +
@@ -1999,11 +2030,17 @@ export class Harness {
         '\n合并是你的事：这些分支和 .uh/worktrees 下的树都留着，不会自动合。'
       : ''
     const body = runs.map((r, i) => `\n--- ${i + 1}. ${r.agent} ---\n${r.text ? r.text.slice(0, 4000) : '(no text)'}`).join('\n')
-    const testSummary = tested.length && passed < tested.length
+    const preNote = preRed ? `，${preRed} 个树基线就红（不计）` : ''
+    const strayNote = strays.length
+      ? `\n\n⚠ 有 ${strays.length} 处改动落在了**主工作区**、不在任何分支里（worker 没老实待在自己的树里）：` +
+        `\n  ${strays.slice(0, 8).join('\n  ')}` +
+        '\n树只是“从哪跑”，不是沙箱。这些改动要不要保留，由你定；分支里的那份才是可审的。'
+      : ''
+    const testSummary = (tested.length && passed < tested.length
       ? `，测试 ${passed}/${tested.length} 过 —— 没过的那些分支别合并，先让它修`
-      : tested.length ? `，测试全过（${tested.length} 个）` : ''
+      : tested.length ? `，测试全过（${tested.length} 个）` : '') + preNote
     return {
-      content: `[派出去 ${runs.length} 个，完成 ${okCount} 个${testSummary}]\n${lines.join('\n')}${body}${review}`,
+      content: `[派出去 ${runs.length} 个，完成 ${okCount} 个${testSummary}]\n${lines.join('\n')}${body}${review}${strayNote}`,
     }
   }
 
@@ -2040,6 +2077,17 @@ export class Harness {
    * 归属判据是**前后快照**（或 worktree 的 git status），不是 worker 自己的说法——
    * 它说“我改好了”不算数，盘上真的变了才算。
    */
+  /**
+   * cwd 写成 "."、"./" 或工作区绝对路径，意思都是“就在仓库里干活”，
+   * 不该因此把隔离关掉——模型十次有九次会顺手写个 "."。
+   * 只有真的指到子目录（那种情况 worktree 里看不到外面）才按“原地跑”处理。
+   */
+  private isWorkspaceRoot(rel: string): boolean {
+    const t = rel.trim()
+    if (!t || t === '.' || t === './') return true
+    try { return nodePath.resolve(this.workspace) === nodePath.resolve(this.safeJoin(t)) } catch { return false }
+  }
+
   private async executeWorkerTask(req: {
     agent: string
     task: string
@@ -2074,6 +2122,27 @@ export class Harness {
     let verify: VerifyResult | undefined
     let last: WorkerResult | undefined
     const toolsUsed: string[] = []
+
+    // 基线：树是干净的 base commit，这时候跑出来的红，是仓库本来就有的。
+    // 不拍这一张，并行派活时每个树都会“测试没过”（它只修了一半），
+    // 合并闸门就永远关着——闸门一直关等于没有闸门。
+    let baseline: VerifyResult | undefined
+    const verifyOnNow = (this.opts.verify ?? (process.env.UH_VERIFY === 'off' ? 'off' : 'auto')) !== 'off'
+    if (verifyOnNow && req.worktree) {
+      const cmd = detectTestCommand(req.dir)
+      if (cmd) {
+        const b = await runTests(req.dir, cmd, { timeoutMs: 300_000, signal: this.abortCtl.signal })
+        baseline = b
+        this.ev('verification/baseline', {
+          command: b.command ?? cmd.display,
+          ok: b.ok === true,
+          exit_code: b.exitCode ?? null,
+          duration_ms: b.durationMs ?? 0,
+          worker: req.tag,
+          branch: req.worktree.branch,
+        }, 'environment', spawned?.id ?? null)
+      }
+    }
 
     while (true) {
       const roundStarted = Date.now()
@@ -2135,11 +2204,14 @@ export class Harness {
       // 认不出命令 / 用户关了，就不跑——绝不编一个命令去跑别人的代码。
       // 顺序上是「完成 → 测试」：反过来读起来像“测试过了，然后才完成”。
       verify = undefined
-      const verifyOn = (this.opts.verify ?? (process.env.UH_VERIFY === 'off' ? 'off' : 'auto')) !== 'off'
+      const verifyOn = verifyOnNow
       if (verifyOn && changed.length > 0) {
         const cmd = detectTestCommand(req.dir)
         if (cmd) {
           const v = await runTests(req.dir, cmd, { timeoutMs: 300_000, signal: this.abortCtl.signal })
+          // 基线就红、现在也红：这条红不是这次派活造成的。标记而不是抹掉——
+          // 报告里照样写“测试没过”，但合并闸门不该因此永远关着
+          if (baseline?.ran && baseline.ok !== true && v.ok !== true) v.preExisting = true
           verify = v
           this.ev('verification/ran', {
             command: v.command ?? cmd.display,
@@ -2147,6 +2219,7 @@ export class Harness {
             exit_code: v.exitCode ?? null,
             duration_ms: v.durationMs ?? 0,
             timed_out: v.timedOut === true,
+            ...(v.preExisting ? { pre_existing: true } : {}),
             worker: req.tag,
             round,
             // 分支名：合并闸门要按分支查“这棵树验过没有”，
@@ -2158,7 +2231,9 @@ export class Harness {
 
       // 红了就让它自己修：**续话**而不是重开。重开的 agent 不知道上一轮干了什么，
       // 只能把仓库再读一遍，然后常常换个地方改坏另一处。
-      const canRetry = round < maxRounds && verify?.ran === true && verify.ok !== true && res.ok && !!res.sessionId
+      // 基线就红的不续修：它没法把别人的测试改绿，续了也是白烧钱
+      const canRetry = round < maxRounds && verify?.ran === true && verify.ok !== true && !verify.preExisting &&
+        res.ok && !!res.sessionId
       if (!canRetry) break
 
       resumeId = res.sessionId
@@ -2250,7 +2325,7 @@ export class Harness {
     // 失败时带上输出的尾巴，否则它只会回一句“我再改改”，看不见第一处报错。
     let verifyBlock = ''
     if (r.verify?.ran) {
-      const line = describeVerify(r.verify)
+      const line = describeVerify(r.verify) + (r.verify.preExisting ? '（基线就是红的，没有被这次派活弄得更红）' : '')
       const tail = r.verify.ok ? '' : (r.verify.output ? `\n${r.verify.output.slice(-2500)}` : '')
       verifyBlock = `\n\n${line}${tail}`
       if (!r.verify.ok) {

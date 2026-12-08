@@ -25,6 +25,12 @@ export interface TestCommand {
 
 export interface VerifyResult {
   ran: boolean
+  /**
+   * 这条红是**派活之前就有的**：基线跑出来的测试本来就是红的。
+   * 并行派活时每个树都跑整套测试，各自只修一半，红的往往不是它弄坏的——
+   * 不区分的话，“测试没过”永远是常量，合并闸门也就永远关着。
+   */
+  preExisting?: boolean
   /** 没跑的原因（没找到命令 / 用户关了 / 超时） */
   skipped?: 'no-command' | 'disabled'
   command?: string

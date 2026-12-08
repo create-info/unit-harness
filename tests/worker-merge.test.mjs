@@ -96,7 +96,7 @@ function findSession(home) {
 }
 
 /** 一个仓库 + 一次真实的 dispatch + 一个跑着的 serve */
-async function setup(t, { testScript }) {
+async function setup(t, { testScript, env = {} }) {
   const home = mkdtempSync(join(tmpdir(), 'uh-merge-'))
   const repo = join(home, 'work')
   mkdirSync(repo, { recursive: true })
@@ -116,7 +116,7 @@ async function setup(t, { testScript }) {
   const mockPort = mock.address().port
   const run = await runCli({
     UH_HOME: home, UH_CLAUDE_BIN: FAKE_CLAUDE, FAKE_CLAUDE_MODE: 'ok', FAKE_CLAUDE_TOUCH: 'parser.ts',
-    UH_TEST_URL: `http://127.0.0.1:${mockPort}/v1`,
+    UH_TEST_URL: `http://127.0.0.1:${mockPort}/v1`, ...env,
   }, repo)
   assert.equal(run.code, 0, run.out)
   mock.close()
@@ -170,8 +170,12 @@ test('测试过了就合：内容进主分支，树和分支清场，日志留 s
   assert.equal(merged[0].payload.verified, true)
 })
 
-test('测试没过：不许合，主分支和树都保持原样', async (t) => {
-  const s = await setup(t, { testScript: 'node -e "process.exit(1)"' })
+test('这次是它把测试弄红的：不许合，主分支和树都保持原样', async (t) => {
+  // 基线绿、worker 写了个坏文件 → 红是它造成的，闸门必须拦
+  const s = await setup(t, {
+    testScript: 'node -e "process.exit(require(\'node:fs\').existsSync(\'bad.txt\')?1:0)"',
+    env: { FAKE_CLAUDE_BREAK: '1' },
+  })
   const before = git(s.repo, ['rev-parse', 'HEAD'])
 
   const r = await s.merge()
@@ -217,4 +221,23 @@ test('冲突：自动撤回，主分支和那棵树都没被弄坏', async (t) =
   assert.deepEqual(dirty, [], 'no leftover conflict state')
   assert.ok(git(s.repo, ['branch', '--list', 'uh/*']).includes(s.branch), 'branch kept for another try')
   assert.ok(existsSync(join(s.repo, '.uh', 'worktrees')), 'worktree kept')
+})
+
+test('仓库基线就是红的：它的红不该冻住合并', async (t) => {
+  // 测试脚本永远失败（代表仓库里本来就有的坏测试），worker 只改 parser.ts。
+  // 不区分基线的话，这种仓库永远合不进去——闸门一直关等于没有闸门。
+  const s = await setup(t, { testScript: 'node -e "process.exit(1)"' })
+
+  const r = await s.merge()
+  const body = await r.json()
+  assert.equal(r.status, 200, JSON.stringify(body))
+  assert.equal(body.ok, true)
+  assert.match(readFileSync(join(s.repo, 'parser.ts'), 'utf8'), /touched by the worker/)
+
+  const evs = readFileSync(s.evPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+  const baseline = evs.filter((e) => e.kind === 'verification/baseline')
+  assert.equal(baseline.length, 1, 'the baseline was measured before the worker ran')
+  assert.equal(baseline[0].payload.ok, false)
+  const ran = evs.filter((e) => e.kind === 'verification/ran')
+  assert.ok(ran.every((e) => e.payload.pre_existing === true), 'the red is marked as pre-existing')
 })

@@ -6,7 +6,7 @@
  * 不含 LLM 与剧本执行——那是 P1。
  */
 import os from 'node:os'
-import { join, sep, dirname } from 'node:path'
+import { join, sep, dirname, resolve as resolvePath } from 'node:path'
 import { realpathSync } from 'node:fs'
 import { execFile } from 'node:child_process'
 
@@ -133,6 +133,8 @@ async function askApproval(req: ApprovalRequest): Promise<'allow' | 'deny'> {
 function cliWorkspace(): string {
   const w = flag('workspace')
   if (w) return w.replace(/^~(?=\/)/, os.homedir())
+  // UH_WORKSPACE：只改工作区、不动状态目录。真机上想「状态放 /srv/uh、活干在当前仓库」时用它
+  if (process.env.UH_WORKSPACE) return process.env.UH_WORKSPACE.replace(/^~(?=\/)/, os.homedir())
   // UH_HOME 是「把整个 uh 搬到别处」的总开关：配置、会话、插件都在那边，
   // 工作区跟着一起搬（测试与隔离环境依赖这一条）。
   // 没设 UH_HOME 时就是当前目录——cd 到哪个仓库，就动哪个仓库。
@@ -140,12 +142,30 @@ function cliWorkspace(): string {
   return process.cwd()
 }
 
+/**
+ * 你在 A 里敲命令、活却干在 B 里——这件事必须当场说出来。
+ *
+ * 真机第一次跑就中招：设了 UH_HOME 跑 `uh run`，模型发现目标仓库不可写，
+ * 于是把整仓库 cp 到工作区里再改；屏幕上一切正常，用户的原仓库一个字节没变。
+ * 不吭声地换工作区，比报错难查得多。
+ */
+function warnIfWorkspaceElsewhere(ws: string): void {
+  if (flag('workspace') || process.env.UH_WORKSPACE || process.env.UH_HOME) return
+  try {
+    if (resolvePath(ws) === resolvePath(process.cwd())) return
+  } catch { return }
+  console.error(`! 工作区是 ${ws}，不是你当前所在的 ${process.cwd()}`)
+  console.error('  改动会写进工作区。要在这里干活：--workspace . 或 unset UH_HOME')
+}
+
 async function withHarness<T>(
   fn: (h: Harness) => Promise<T>,
   opts: { record?: boolean; label?: string; resumeSessionId?: string; onEvent?: (kind: string, payload: Record<string, unknown>) => void } = {},
 ): Promise<T> {
+  const ws = cliWorkspace()
+  warnIfWorkspaceElsewhere(ws)
   const h = new Harness({
-    workspace: cliWorkspace(),
+    workspace: ws,
     // 续跑必须复用**同一条**会话：不然「这一轮改的东西」和「上一轮」分属两条日志，
     // 检查点就断在那儿了，回退也退不到跨轮的位置。
     ...(opts.resumeSessionId ? { resumeSessionId: opts.resumeSessionId } : {}),
