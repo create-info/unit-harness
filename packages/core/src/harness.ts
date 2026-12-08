@@ -227,6 +227,8 @@ interface WorkerTaskOutcome {
   toolsUsed: string[]
   /** 跑了几轮（>1 说明中途因为测试没过让它续修过） */
   rounds?: number
+  /** 实际施加的写沙箱（'landlock-v6' / 'none'） */
+  sandbox?: string
   worktree: { path: string; branch: string } | null
   diff?: { files: number; insertions: number; deletions: number; entries: string[] }
   error?: string
@@ -2012,7 +2014,8 @@ export class Harness {
       const head = `${i + 1}. ${r.agent} ${r.ok ? '✓' : '✗'} ${(r.durationMs / 1000).toFixed(1)}s` +
         `${r.rounds && r.rounds > 1 ? ` · 续修 ${r.rounds - 1} 轮` : ''}` +
         `${r.worktree ? ` · ${r.worktree.branch}` : ''}` +
-        `${r.diff ? ` · ${r.diff.files} 个文件 +${r.diff.insertions}/-${r.diff.deletions}` : r.changed.length ? ` · 改了 ${r.changed.length} 个文件` : ''}` + verdict
+        `${r.diff ? ` · ${r.diff.files} 个文件 +${r.diff.insertions}/-${r.diff.deletions}` : r.changed.length ? ` · 改了 ${r.changed.length} 个文件` : ''}` +
+        `${r.sandbox && r.sandbox !== 'none' ? ` · 沙箱内(${r.sandbox})` : r.worktree ? ' · 无沙箱' : ''}` + verdict
       const err = r.error ? `\n   ${r.error.slice(0, 200)}` : ''
       const note = plans[i]?.note ? `\n   ${plans[i]?.note}` : ''
       return head + err + note
@@ -2153,6 +2156,8 @@ export class Harness {
         ...(req.model ? { model: req.model } : {}),
         ...(req.timeoutMs ? { timeoutMs: req.timeoutMs } : {}),
         ...(resumeId ? { resumeSessionId: resumeId } : {}),
+        // 有独立树就只许在树里写：这是“各一棵树互不覆盖”从约定变成强制的唯一办法
+        ...(req.worktree ? { sandboxDir: req.worktree.path } : {}),
         onEvent: (e) => {
           if (e.type === 'tool_use' && e.tool && !toolsUsed.includes(e.tool)) toolsUsed.push(e.tool)
         },
@@ -2193,6 +2198,7 @@ export class Harness {
         ...(res.sessionId ? { session_id: res.sessionId } : {}),
         /** 第几轮（1 起）：续修会再记一条，界面上看得出这是同一个 worker 的第二趟 */
         round,
+        ...(res.sandbox ? { sandbox: res.sandbox } : {}),
         ...(resumeId ? { resumed: true } : {}),
         ...(!req.worktree ? { cwd: req.dir } : {}),
         changed: changed.length,
@@ -2259,6 +2265,7 @@ export class Harness {
       toolsUsed,
       worktree: req.worktree,
       rounds: round,
+      ...(last?.sandbox ? { sandbox: last.sandbox } : {}),
       ...(diff ? { diff } : {}),
       ...(last?.error ? { error: last.error } : {}),
       ...(last?.sessionId ? { sessionId: last.sessionId } : {}),
@@ -2312,8 +2319,9 @@ export class Harness {
     const secs = (r.durationMs / 1000).toFixed(1)
     const tokens = r.usage?.total ?? 0
     const roundsNote = r.rounds && r.rounds > 1 ? ` · ${r.rounds} rounds (retried after failing tests)` : ''
+    const sandboxNote = r.sandbox && r.sandbox !== 'none' ? ` · sandboxed (${r.sandbox})` : ''
     const summary = r.ok
-      ? `[${r.agent} ok · ${secs}s${roundsNote}${r.turns ? ` · ${r.turns} turns` : ''}${tokens ? ` · ${tokens} tokens` : ''}` +
+      ? `[${r.agent} ok · ${secs}s${roundsNote}${sandboxNote}${r.turns ? ` · ${r.turns} turns` : ''}${tokens ? ` · ${tokens} tokens` : ''}` +
         `${r.toolsUsed.length ? ` · tools: ${r.toolsUsed.slice(0, 8).join(', ')}` : ''}]`
       : `[${r.agent} failed · ${secs}s${roundsNote}] ${r.error ?? 'unknown error'}`
     const changedBlock = r.changed.length

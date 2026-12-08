@@ -202,6 +202,28 @@ uh 从事件里找回这个 agent 在同一个分支/目录上最近一次的 `s
 判定规则：基线红 + 现在也红 → `pre_existing: true`，报告写「基线就是红的，没有被这次派活弄得更红」，
 不计入“测试没过”，不被续修（它修不掉别人的测试），也不冻结合并。基线绿、现在红 → 就是它弄红的，照旧拦。
 
+## 沙箱：树以外只读（landlock）
+
+worktree 只是“从哪个目录跑”。真机上 dsh 直接按绝对路径把仓库根的 `left.js` 也改了，
+树里反倒干净——「各一棵树、互不覆盖」于是成了谎话。所以派到独立树时，worker 进程外面还套一层
+landlock（仓库里那个 `landlock-helper`，exec 工具那条路一直在用）：
+
+```
+landlock-helper --ro / --rw <worktree> --rw ~/.claude --rw ~/.codex --rw ~/.dsh   --rw ~/.npm --rw ~/.cache --rw ~/.config --rw ~/.local --rw ~/.uh --rw /tmp   --net any -- <worker argv...>
+```
+
+踩过的三点：
+
+- **规则只能是目录**：给 `~/.claude.json` 这种单个文件会 `EINVAL`，helper 启动即死（退出码 71）
+- **不能整个 home 都放开**：很多仓库就在 `~` 底下，放开 home 等于放开仓库——沙箱看着装上了、实际拦不住
+- **bwrap 在这台机器起不来**（`setting up uid map: Permission denied`，userns 被禁），才走 landlock
+
+边界要如实说：**写**只有树 + home 下几个状态目录 + 临时目录；**读**仍是整机（landlock 没有
+“除了某目录”的否定规则，`--ro /` 就是全读）。报告里写 `沙箱内(landlock-v7)` / `无沙箱`，
+不写“隔离”。`UH_NO_WORKER_SANDBOX=1` 可以关掉，关掉时事件里记 `none`，不冒充。
+
+检测（`worker/stray-writes`）留着当兜底：没有 helper、或用户显式关掉沙箱时，越界改动照样要报出来。
+
 ## 隔离不能被顺手关掉
 
 - 模型常给每个任务写个 `cwd: "."`。那只是“在仓库里干活”，不该放弃隔离——`cwd` 指向工作区根时

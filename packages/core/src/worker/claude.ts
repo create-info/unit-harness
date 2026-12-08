@@ -12,6 +12,7 @@
  * 这里只做协议翻译和生命周期，不做“更聪明的编排”——那是 native loop 的事。
  */
 import { spawn } from 'node:child_process'
+import { wrapWorker } from './sandbox.ts'
 import { probeCache } from './types.ts'
 import type { WorkerEvent, WorkerResult, WorkerRunOptions } from './types.ts'
 
@@ -125,8 +126,11 @@ export async function runClaudeWorker(o: WorkerRunOptions): Promise<WorkerResult
     ...(o.resumeSessionId ? ['--resume', o.resumeSessionId] : []),
   ]
 
+  // 树以外只读（landlock）；没有 helper 时原样跑，结果里记 none
+  const wrapped = wrapWorker(argv, { dir: o.sandboxDir ?? o.cwd })
+
   return await new Promise<WorkerResult>((resolve) => {
-    const child = spawn(argv[0] as string, argv.slice(1), {
+    const child = spawn(wrapped.argv[0] as string, wrapped.argv.slice(1), {
       cwd: o.cwd,
       stdio: ['ignore', 'pipe', 'pipe'] as ['ignore', 'pipe', 'pipe'],
       env: { ...process.env, CI: '1' },
@@ -258,6 +262,7 @@ export async function runClaudeWorker(o: WorkerRunOptions): Promise<WorkerResult
         ok: true,
         text: finalText,
         durationMs: Date.now() - started,
+        sandbox: wrapped.kind,
         ...(sessionId ? { sessionId } : {}),
         ...(model ? { model } : {}),
         ...(turns !== undefined ? { turns } : {}),

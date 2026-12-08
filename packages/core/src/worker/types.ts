@@ -21,6 +21,8 @@ export interface WorkerResult {
   usage?: { input: number; output: number; total: number }
   costUsd?: number
   durationMs: number
+  /** 实际施加的沙箱（'landlock-v6' / 'none'）：报告要写事实，不写意图 */
+  sandbox?: string
   /** 失败原因（已翻成人话）；ok=true 时没有 */
   error?: string
   stderrTail?: string
@@ -34,6 +36,11 @@ export interface WorkerRunOptions {
    * 重新起一个进程，它对自己上一轮做的事一无所知，只能把整个仓库再读一遍。
    */
   resumeSessionId?: string
+  /**
+   * 只许在这里面写（沙箱）。派活到独立树时就是那棵树——
+   * 不传就等于没沙箱，报告里会如实写 none。
+   */
+  sandboxDir?: string
   model?: string
   timeoutMs?: number
   signal?: AbortSignal

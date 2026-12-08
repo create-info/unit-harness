@@ -11,6 +11,7 @@
  *    最后一条消息原文，不受 JSON 事件演进影响，比从事件流里猜稳。
  */
 import { spawn } from 'node:child_process'
+import { wrapWorker } from './sandbox.ts'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -146,8 +147,11 @@ export async function runCodexWorker(o: WorkerRunOptions): Promise<WorkerResult>
     ...(o.model ? ['--model', o.model] : []),
   ]
 
+  // 树以外只读（landlock）；没有 helper 时原样跑，结果里记 none
+  const wrapped = wrapWorker(argv, { dir: o.sandboxDir ?? o.cwd })
+
   return await new Promise<WorkerResult>((resolve) => {
-    const child = spawn(argv[0] as string, argv.slice(1), {
+    const child = spawn(wrapped.argv[0] as string, wrapped.argv.slice(1), {
       cwd: o.cwd,
       // stdin 用 pipe 并立刻关掉：codex 看到非 TTY 的 stdin 会把“读 stdin 直到 EOF”
       // 当成一次输入，`ignore`（/dev/null）在某些版本上会被它当成“再等等”
@@ -317,6 +321,7 @@ export async function runCodexWorker(o: WorkerRunOptions): Promise<WorkerResult>
         ok: true,
         text: finalText,
         durationMs: Date.now() - started,
+        sandbox: wrapped.kind,
         ...(sessionId ? { sessionId } : {}),
         ...(turns ? { turns } : {}),
         ...(usage ? { usage } : {}),

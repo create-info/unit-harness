@@ -20,6 +20,7 @@
  */
 import { spawn } from 'node:child_process'
 import { probeCache } from './types.ts'
+import { wrapWorker } from './sandbox.ts'
 import type { WorkerEvent, WorkerResult, WorkerRunOptions } from './types.ts'
 
 function dshBin(): string {
@@ -116,9 +117,12 @@ export function runDshWorker(o: WorkerRunOptions): Promise<WorkerResult> {
       o.task,
     ]
 
+    // 树以外只读：worker 再怎么按绝对路径写，内核也会拒绝
+    const wrapped = wrapWorker(argv, { dir: o.sandboxDir ?? o.cwd })
+
     let child
     try {
-      child = spawn(argv[0] as string, argv.slice(1), {
+      child = spawn(wrapped.argv[0] as string, wrapped.argv.slice(1), {
         cwd: o.cwd,
         stdio: ['ignore', 'pipe', 'pipe'] as ['ignore', 'pipe', 'pipe'],
         env: { ...process.env, CI: '1', NO_COLOR: '1' },
@@ -230,6 +234,7 @@ export function runDshWorker(o: WorkerRunOptions): Promise<WorkerResult> {
             ok: true,
             text: text || parts.join('\n'),
             durationMs: Date.now() - started,
+            sandbox: wrapped.kind,
             ...(sessionId ? { sessionId } : {}),
             ...(steps ? { turns: steps } : {}),
             ...(usage ? { usage } : {}),

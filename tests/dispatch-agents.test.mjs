@@ -74,8 +74,8 @@ function git(dir, args) {
 }
 
 /** 一个有 commit 的仓库：worktree 需要基线，空仓库建不出来 */
-function makeRepo() {
-  const repo = mkdtempSync(join(tmpdir(), 'uh-dispatch-'))
+function makeRepo(base) {
+  const repo = mkdtempSync(join(base ?? tmpdir(), 'uh-dispatch-'))
   git(repo, ['init', '-q'])
   git(repo, ['config', 'user.email', 'test@example.com'])
   git(repo, ['config', 'user.name', 'test'])
@@ -237,6 +237,8 @@ test('worker 跑到树外面写：要报出来，不能假装“各一棵树互�
         UH_HOME: home, UH_CLAUDE_BIN: FAKE_CLAUDE, FAKE_CLAUDE_MODE: 'ok',
         // 树在 .uh/worktrees/<tag>，往上三级就是仓库根
         FAKE_CLAUDE_STRAY: '../../../STRAY.txt',
+        // 这条测的是“没有沙箱时的兜底检测”：显式关掉沙箱
+        UH_NO_WORKER_SANDBOX: '1',
       },
       repo,
     )
@@ -249,6 +251,42 @@ test('worker 跑到树外面写：要报出来，不能假装“各一棵树互�
 
     const out = evs.find((e) => e.kind === 'tool/output' && e.payload.tool === 'dispatch_agents')
     assert.match(String(out.payload.output), /主工作区/, 'the report says where it landed')
+  } finally {
+    server.close()
+  }
+})
+
+test('有 landlock 时：往树外写会被内核拒绝，报告写明沙箱', async (t) => {
+  // 实验室默认仓库建在 TMPDIR 里，而 TMPDIR 本身是要给 worker 写的——
+  // 那等于把仓库放进了允许区，测不出沙箱。换到 /var/tmp。
+  const repo = makeRepo('/var/tmp')
+  const home = mkdtempSync(join(tmpdir(), 'uh-dispatch-box-'))
+  const server = startMock({ tasks: [{ agent: 'claude', task: 'fix the parser' }] })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  const port = server.address().port
+
+  try {
+    const res = await runCli(
+      ['run', 'delegate', '--workspace', repo, '--base-url', `http://127.0.0.1:${port}/v1`,
+        '--model', 'mock', '--max-steps', '3', '--allow-unconfined', '--yes'],
+      { UH_HOME: home, UH_CLAUDE_BIN: FAKE_CLAUDE, FAKE_CLAUDE_MODE: 'ok', FAKE_CLAUDE_STRAY: '../../../STRAY.txt' },
+      repo,
+    )
+    assert.equal(res.code, 0, `${res.out}\n${res.err}`)
+
+    const evs = eventsOf(home)
+    const fin = evs.find((e) => e.kind === 'agent/finished' && e.payload.worker === 'claude')
+    const kind = String(fin.payload.sandbox ?? '')
+    if (kind === 'none' || !kind) {
+      t.skip('this host has no landlock helper — the sandbox path cannot be exercised')
+      return
+    }
+
+    assert.ok(!existsSync(join(repo, 'STRAY.txt')), 'a write outside the worktree must be denied by the kernel')
+    assert.equal(evs.filter((e) => e.kind === 'worker/stray-writes').length, 0, 'and nothing escapes to report')
+
+    const out = evs.find((e) => e.kind === 'tool/output' && e.payload.tool === 'dispatch_agents')
+    assert.match(String(out.payload.output), /沙箱内/)
   } finally {
     server.close()
   }
