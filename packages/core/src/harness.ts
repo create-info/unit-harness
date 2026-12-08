@@ -39,6 +39,7 @@ import type { EventSource, SessionKind } from './evidence/kinds.ts'
 import { createHash } from 'node:crypto'
 import { buildLandlockArgv, findLandlockHelper } from './sandbox/landlock.ts'
 import { loadBackend, NATIVE_CAPS } from './backend/load.ts'
+import { availableWorkers, runWorker } from './worker/claude.ts'
 import type { AgentBackend, BackendBridge, BackendCaps, BackendResult } from './backend/types.ts'
 import type { LandlockHelper } from './sandbox/landlock.ts'
 import { findBwrap, buildBwrapArgv } from './sandbox/bwrap.ts'
@@ -225,6 +226,8 @@ export class Harness {
   private readonly toolRegistry = new Map<string, ToolDefinition>()
   private readonly hookRegistry: HookRegistration[] = []
   private readonly services = new Map<string, unknown>()
+  /** 本机可用的 worker（claude 等）。start() 时探一次，工具表按它决定加不加 call_agent */
+  private workerList: Array<{ name: string; version?: string }> = []
   /** 这一轮是哪个 backend 在跑。默认 native；runTask 结束时复位 */
   private backendId = 'native'
   private backendCaps: BackendCaps = NATIVE_CAPS
@@ -667,6 +670,10 @@ export class Harness {
 
   /** 扫描插件目录并 apply；record=true 时开启会话日志 */
   async start(): Promise<LoadedPlugin[]> {
+    // 有没有可派活的 worker 决定工具表长什么样：没装 claude 还挂着 call_agent，
+    // 模型会一直试着用一个永远失败的工具，然后向你解释“我做不到”
+    this.workerList = await availableWorkers()
+
     if (this.opts.record !== false) {
       // 续跑：复用同一条会话。这里必须 reopen——上一轮的 dispose() 已经把它
       // 标成 ended，不改回 active，后面每一条事件都会被 store 拒绝。
@@ -1205,7 +1212,31 @@ export class Harness {
         this.callTool('remote_exec', args),
     }]
 
-    return [...base, ...mcpTools, ...remoteTools]
+    const workerTools: ToolDefinition[] = this.workerList.length === 0 ? [] : [{
+      name: 'call_agent',
+      description:
+        'Hand a well-scoped piece of work to another coding agent running on this machine ' +
+        `(installed: ${this.workerList.map((w) => w.name).join(', ')}). It runs as its own process in a ` +
+        'directory you name, with its own tools and its own permissions — uh cannot approve or block ' +
+        'what it does, and it does not see this conversation. Use it for work that is big, independent ' +
+        'and verifiable (refactor a module, write the tests for a spec, port a file), then check its ' +
+        'result yourself. Always tell it exactly what "done" looks like and where to write.',
+      schema: {
+        type: 'object',
+        properties: {
+          agent: { type: 'string', enum: this.workerList.map((w) => w.name), description: 'which agent to dispatch' },
+          task: { type: 'string', description: 'self-contained brief: goal, files in play, definition of done' },
+          cwd: { type: 'string', description: 'directory inside the workspace to run in (default: workspace root)' },
+          model: { type: 'string', description: 'optional model alias for that agent' },
+          timeout_s: { type: 'number', description: 'hard timeout in seconds (default 900)' },
+        },
+        required: ['agent', 'task'],
+        additionalProperties: false,
+      } as unknown as ToolDefinition['schema'],
+      handler: async (args: Record<string, unknown>) => this.callAgentTool(args),
+    }]
+
+    return [...base, ...mcpTools, ...remoteTools, ...workerTools]
   }
 
   /**
@@ -1704,6 +1735,139 @@ export class Harness {
   }
 
   /**
+   * call_agent 的实现：把一段活派给本机的另一个 agent，等它干完，把结果和
+   * “它到底改了什么”一起带回上下文。
+   *
+   * 三条规矩：
+   *  1. **派活是危险动作，先问人。** 它以自己的权限在用户的目录里改文件，我们的
+   *     审批门管不到它跑起来之后的行为——只能在“要不要派”这一层设闸。
+   *  2. **结果必须是可验证的**：带前后快照的差异，而不是一段自述。只有自述的话，
+   *     主 agent 就只能转述“它说它做完了”，等于把验收也一起交出去了。
+   *  3. **失败要带人话**：没登录、超时、退出码，各有各的下一步。
+   */
+  private async callAgentTool(args: Record<string, unknown>): Promise<{ content: string }> {
+    const agent = String(args.agent ?? '').trim()
+    const task = String(args.task ?? '').trim()
+    if (!agent || !task) return { content: 'call_agent expects { agent, task }' }
+
+    const known = this.workerList.find((w) => w.name === agent)
+    if (!known) {
+      const names = this.workerList.map((w) => w.name).join(', ')
+      return { content: `no worker named "${agent}". installed: ${names || '(none)'}` }
+    }
+
+    const relDir = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : '.'
+    let dir: string
+    try {
+      dir = this.safeJoin(relDir)
+    } catch {
+      return { content: `E_PATH_ESCAPE: "${relDir}" is outside the workspace` }
+    }
+    try {
+      if (!fsSync.statSync(dir).isDirectory()) return { content: `not a directory: ${relDir}` }
+    } catch {
+      return { content: `no such directory in workspace: ${relDir}` }
+    }
+
+    // 派活本身要人点头。--yes（approval=allow）时记一条 auto，不记 requested——
+    // requested 的含义是“问过人了”，自动批准并不问
+    if (this.opts.approval === 'allow') {
+      this.ev('approval/resolved', { kind: 'agent', risk: 'write', decision: 'allow', auto: true }, 'user')
+    } else {
+      const req: ApprovalRequest = {
+        kind: 'agent',
+        risk: 'write',
+        summary: `hand off to ${agent}: ${task.slice(0, 120)}`,
+        detail: task,
+        reason: `${agent} runs as its own process and edits files in ${relDir} with its own permissions — uh cannot gate what it does once it starts`,
+      }
+      const requested = this.ev('approval/requested', { ...req }, 'agent')
+      const decision = await this.approvalGate().request(req)
+      this.ev('approval/resolved', { kind: 'agent', risk: 'write', decision }, 'user', requested?.id ?? null)
+      if (decision === 'deny') {
+        return {
+          content: 'E_APPROVAL_DENIED: the user refused to hand this off to an external agent. ' +
+            'Do not retry with different wording and do not try to do it through another command — ' +
+            'say what you could not do and why it needed another agent.',
+        }
+      }
+    }
+
+    const startedAt = Date.now()
+    const callEv = this.ev('tool/call', {
+      tool: 'call_agent', name: 'call_agent', agent,
+      argv: [agent, task.slice(0, 200)], cwd: relDir,
+    }, 'agent')
+    const spawned = this.ev('agent/spawned', {
+      agent: `worker:${agent}`, task: task.slice(0, 200), level: 1, worker: agent,
+    }, 'agent')
+
+    const before = snapshotDir(dir)
+    const toolsUsed: string[] = []
+    const res = await runWorker(agent, {
+      task,
+      cwd: dir,
+      signal: this.abortCtl.signal,
+      ...(typeof args.model === 'string' && args.model ? { model: args.model } : {}),
+      ...(typeof args.timeout_s === 'number' && args.timeout_s > 0 ? { timeoutMs: args.timeout_s * 1000 } : {}),
+      onEvent: (e) => {
+        if (e.type === 'tool_use' && e.tool && !toolsUsed.includes(e.tool)) toolsUsed.push(e.tool)
+      },
+    })
+    const after = snapshotDir(dir)
+    const changes = diffSnapshots(before, after)
+
+    // 快照是相对 dir 的；账本要的是相对工作区。不换算的话，子目录里改的文件
+    // 会被记成工作区根目录下的同名文件——产物清单里就是一条不存在的路径
+    const toWorkspaceRel = (p: string): string => {
+      const joined = nodePath.posix.join(relDir.replace(/\\/g, '/'), p.replace(/\\/g, '/'))
+      return joined.replace(/^\.\//, '')
+    }
+    const touched = [
+      ...changes.added.map((p) => ({ path: toWorkspaceRel(p), change: 'added' })),
+      ...changes.modified.map((p) => ({ path: toWorkspaceRel(p), change: 'modified' })),
+      ...changes.removed.map((p) => ({ path: toWorkspaceRel(p), change: 'removed' })),
+    ]
+    // 认领：这些是“这次派活”造成的改动。判据是前后快照，不是它自己的说法
+    for (const t of touched) if (t.change !== 'removed') this.writtenThisRun.add(t.path)
+
+    const secs = ((Date.now() - startedAt) / 1000).toFixed(1)
+    const tokens = res.usage?.total ?? 0
+    this.ev('agent/finished', {
+      agent: `worker:${agent}`,
+      steps: res.turns ?? 0,
+      tokens,
+      duration_ms: Date.now() - startedAt,
+      stopped_by: res.ok ? 'model' : 'error',
+      ...(res.sessionId ? { session_id: res.sessionId } : {}),
+      changed: touched.length,
+      ...(res.error ? { error: res.error.slice(0, 200) } : {}),
+    }, 'agent', spawned?.id ?? null)
+
+    const summary = res.ok
+      ? `[${agent} ok · ${secs}s${res.turns ? ` · ${res.turns} turns` : ''}${tokens ? ` · ${tokens} tokens` : ''}` +
+        `${toolsUsed.length ? ` · tools: ${toolsUsed.slice(0, 8).join(', ')}` : ''}]`
+      : `[${agent} failed · ${secs}s] ${res.error ?? 'unknown error'}`
+
+    const changedBlock = touched.length
+      ? `\n\nchanged ${touched.length} file(s) in ${relDir}:\n` +
+        touched.slice(0, 40).map((t) => `  ${t.change}: ${t.path}`).join('\n')
+      : '\n\n(no files changed)'
+
+    // 不在这里再发一条 tool/output：agent loop 会为每次工具调用补一条，
+    // 返回的 content 就是它记的内容。两个真相源在界面上就是两行，用户会以为
+    // 它调了两次。结构化信息走 agent/spawned 与 agent/finished
+    this.ev('tool/result', {
+      tool: 'call_agent', status: res.ok ? 'ok' : 'error', isolation: 'none',
+      duration_ms: Date.now() - startedAt,
+      ...(res.error ? { error: res.error.slice(0, 300) } : {}),
+    }, 'agent', callEv?.id ?? null)
+
+    const body = res.text ? res.text.slice(0, 20000) : '(no text)'
+    return { content: `${summary}\n${body}${changedBlock}` }
+  }
+
+  /**
    * native backend：把自己的 loop 包成一个 backend 对象。
    *
    * 包一层而不是“if (id === 'native') 走另一条路”，是因为两条路一定会分叉：
@@ -1904,6 +2068,9 @@ export class Harness {
   /** 调用已注册的工具（含 MCP 桥接工具） */
   async callTool(name: string, args: Record<string, unknown>): Promise<{ content: string }> {
     if (name === 'remote_exec') return await this.remoteExec(args)
+    // 内置的派活工具：不进 registry（registry 是插件的地盘），但必须能被模型调到。
+    // 漏掉这一行时症状是「模型调了、没报错、也没干活」——最贵的一种静默失败
+    if (name === 'call_agent') return await this.callAgentTool(args)
 
     const isMcp = this.mcp.has(name)
     const tool = this.toolRegistry.get(name)

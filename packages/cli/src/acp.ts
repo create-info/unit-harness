@@ -66,7 +66,7 @@ export function startAcp(opts: AcpCommandOptions) {
                 toolCall: {
                   toolCallId: `call_${Date.now()}`,
                   title: req.summary || req.kind,
-                  kind: req.kind === 'patch' ? 'edit' : 'execute',
+                  kind: req.kind === 'patch' ? 'edit' : req.kind === 'agent' ? 'other' : 'execute',
                   status: 'pending',
                   rawInput: { detail: req.detail },
                 },

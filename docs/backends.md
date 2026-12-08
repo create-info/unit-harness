@@ -69,8 +69,34 @@ writeFile / steer / budgetLeft / signal`。只有这些——backend 慢慢长�
 - `tests/golden/native.events.txt` 是 native 的行为快照：重构后事件序列必须逐条一致，
   只在确认差异是有意的时候用 `UPDATE_GOLDEN=1` 更新
 
-## 还没做（第二步）
+## worker：把活派给别的 agent（已落地：claude）
 
-- `role: 'worker'`：让 native agent 把外部 agent 当工具调用（`call_agent`）
-- 真正的 claude / codex 适配器：stdio + `--output-format stream-json`，审批请求翻译进审批门
-- 能力探针（版本漂移）、pty 托管模式
+native agent 有一个工具 `call_agent`，把一段活交给本机装好的 claude 去干：
+
+```json
+{ "agent": "claude", "task": "把 src/parse.ts 的日期解析改成 ISO，跑通 pnpm test",
+  "cwd": "packages/core", "timeout_s": 900 }
+```
+
+规则：
+
+- **只在装了的时候出现**。`start()` 里探一次 `claude --version`；没装就不挂这个工具，
+  否则模型会一直试一个永远失败的工具，然后向你解释“我做不到”。
+- **派活要先批准**。它以自己的权限在用户目录里改文件，我们的沙箱和审批门管不到它跑起来
+  之后的行为——闸只能设在“派不派”这一层。`--yes` 自动批准时只记 `auto`，不记 `requested`
+  （requested 的含义是“问过人了”）。
+- **结果是可验证的**：返回 `changed N file(s)` 清单，文件归属按前后快照算，进
+  `artifact/emitted`（source=tool）。只有自述的话，主 agent 只能转述“它说它做完了”。
+- **失败带人话**：没登录 → `E_WORKER_AUTH`（退出码是 0，只能从 result 文本里认），
+  超时 → `E_WORKER_TIMEOUT`，退出码 → `E_WORKER_FAILED`，中断 → `E_WORKER_INTERRUPTED`。
+- **凭据不碰**：用用户自己的登录态（`--permission-mode acceptEdits` 在 `-p` 下不弹确认），
+  uh 不代持订阅、不代理 token。
+
+事件：`tool/call`（name=call_agent）→ `agent/spawned`（worker=claude）→ `agent/finished`。
+注意 `tool/output` 由 agent loop 统一补，别在工具里再发一条——两条在界面上读起来就是调了两次。
+
+## 还没做
+
+- codex / dsh 的 worker 适配（同一个 `runWorker` 分发口，按 `--output-format stream-json` 对齐）
+- `role: 'worker'` 的 backend 声明（目前 worker 走工具，不走 backend）
+- pty 托管模式（抓屏幕的 agent 只能托管，不能指挥）

@@ -29,8 +29,13 @@ export type ApprovalDecision = 'allow' | 'allow-always' | 'deny'
 export type ApprovalPolicy = 'ask' | 'allow' | 'deny'
 
 export interface ApprovalRequest {
-  /** 哪一类动作：本地命令 / 远端命令 / 文件补丁 */
-  kind: 'exec' | 'remote' | 'patch'
+  /**
+   * 哪一类动作：本地命令 / 远端命令 / 文件补丁 / 派活给另一个 agent。
+   *
+   * agent 单独一类，因为它和 exec 的边界不一样：命令跑在我们的沙箱里，
+   * 而派出去的 agent 以自己的权限跑自己的工具，我们只能决定“派不派”。
+   */
+  kind: 'exec' | 'remote' | 'patch' | 'agent'
   risk: RiskLevel
   /** 一句话给人看：要干什么 */
   summary: string
