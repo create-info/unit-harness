@@ -569,6 +569,20 @@ function printEvent(kind: string, p: Record<string, unknown>): void {
       break
     }
     case 'tool/call': {
+      // 派活不是“调用了一个工具”，是“把活给出去了”：先按人的口径说一句
+      if (p.tool === 'call_agent') {
+        const argv = (p.argv as string[] | undefined) ?? []
+        console.log(`  ⇢ 交给 ${String(p.worker ?? argv[0] ?? 'agent')}：${String(argv[1] ?? '').slice(0, 90)}`)
+        break
+      }
+      if (p.tool === 'dispatch_agents') {
+        const raw = Array.isArray(p.workers) ? p.workers as string[] : []
+        const counts = new Map<string, number>()
+        for (const w of raw) counts.set(w, (counts.get(w) ?? 0) + 1)
+        const names = counts.size ? [...counts.entries()].map(([w, c]) => (c > 1 ? `${w}×${c}` : w)).join(', ') : 'agent'
+        console.log(`  ⇢ 派出 ${String(p.count ?? '?')} 个（${names}）${p.isolated ? '，各一棵 git 树' : ''}`)
+        break
+      }
       // exec 记 argv；内置工具记 args_preview；插件工具记 args
       const argv = p.argv as string[] | undefined
       const preview = p.args_preview as string | undefined

@@ -41,6 +41,7 @@ import { buildLandlockArgv, findLandlockHelper } from './sandbox/landlock.ts'
 import { loadBackend, NATIVE_CAPS } from './backend/load.ts'
 import { availableWorkers, runWorker, describeWorkers } from './worker/index.ts'
 import type { WorkerInfo } from './worker/index.ts'
+import { createWorktree, worktreeDiff, isGitRepo, hasCommit } from './worker/worktree.ts'
 import type { AgentBackend, BackendBridge, BackendCaps, BackendResult } from './backend/types.ts'
 import type { LandlockHelper } from './sandbox/landlock.ts'
 import { findBwrap, buildBwrapArgv } from './sandbox/bwrap.ts'
@@ -206,6 +207,22 @@ export interface RunTaskOptions {
 export interface RunTaskOutcome extends RunResult {
   artifacts: Artifact[]
   verifications: Array<AssertionOutcome & { path: string }>
+}
+
+/** 一个 worker 干完之后我们知道的东西：结论、耗时、改了哪些文件、树在哪 */
+interface WorkerTaskOutcome {
+  agent: string
+  ok: boolean
+  text: string
+  durationMs: number
+  changed: Array<{ path: string; change: string }>
+  toolsUsed: string[]
+  worktree: { path: string; branch: string } | null
+  diff?: { files: number; insertions: number; deletions: number; entries: string[] }
+  error?: string
+  sessionId?: string
+  turns?: number
+  usage?: { input: number; output: number; total: number }
 }
 
 export interface LoadedPlugin {
@@ -1235,6 +1252,44 @@ export class Harness {
         additionalProperties: false,
       } as unknown as ToolDefinition['schema'],
       handler: async (args: Record<string, unknown>) => this.callAgentTool(args),
+    }, {
+      name: 'dispatch_agents',
+      description:
+        'Hand out several independent pieces of work at once, each to its own coding agent, and get ' +
+        'one report back. When this is a git repository every task runs in its own worktree and branch, ' +
+        'so two agents cannot overwrite each other and you can review each result as a diff. Nothing is ' +
+        'merged automatically. Use it when the tasks really are independent (different modules, different ' +
+        'bugs); use call_agent for one task.',
+      schema: {
+        type: 'object',
+        properties: {
+          tasks: {
+            type: 'array',
+            maxItems: 4,
+            description: 'independent tasks; each is a self-contained brief',
+            items: {
+              type: 'object',
+              properties: {
+                agent: { type: 'string', enum: this.workerList.map((w) => w.name) },
+                task: { type: 'string', description: 'goal + files in play + definition of done' },
+                cwd: { type: 'string', description: 'run in this workspace subdirectory instead of a worktree' },
+                model: { type: 'string' },
+                timeout_s: { type: 'number' },
+              },
+              required: ['agent', 'task'],
+              additionalProperties: false,
+            },
+          },
+          isolate: {
+            type: 'string',
+            enum: ['auto', 'none'],
+            description: 'auto = a git worktree per task when possible (default); none = run in place',
+          },
+        },
+        required: ['tasks'],
+        additionalProperties: false,
+      } as unknown as ToolDefinition['schema'],
+      handler: async (args: Record<string, unknown>) => this.dispatchAgentsTool(args),
     }]
 
     return [...base, ...mcpTools, ...remoteTools, ...workerTools]
@@ -1773,29 +1828,8 @@ export class Harness {
       return { content: `no such directory in workspace: ${relDir}` }
     }
 
-    // 派活本身要人点头。--yes（approval=allow）时记一条 auto，不记 requested——
-    // requested 的含义是“问过人了”，自动批准并不问
-    if (this.opts.approval === 'allow') {
-      this.ev('approval/resolved', { kind: 'agent', risk: 'write', decision: 'allow', auto: true }, 'user')
-    } else {
-      const req: ApprovalRequest = {
-        kind: 'agent',
-        risk: 'write',
-        summary: `hand off to ${agent}: ${task.slice(0, 120)}`,
-        detail: task,
-        reason: `${agent} runs as its own process and edits files in ${relDir} with its own permissions — uh cannot gate what it does once it starts`,
-      }
-      const requested = this.ev('approval/requested', { ...req }, 'agent')
-      const decision = await this.approvalGate().request(req)
-      this.ev('approval/resolved', { kind: 'agent', risk: 'write', decision }, 'user', requested?.id ?? null)
-      if (decision === 'deny') {
-        return {
-          content: 'E_APPROVAL_DENIED: the user refused to hand this off to an external agent. ' +
-            'Do not retry with different wording and do not try to do it through another command — ' +
-            'say what you could not do and why it needed another agent.',
-        }
-      }
-    }
+    const denied = await this.askToDispatch([{ agent, task }], `in ${relDir}`)
+    if (denied) return { content: denied }
 
     const startedAt = Date.now()
     // 字段叫 worker 而不是 agent：事件里的 agent 是「执行者」的保留含义
@@ -1805,73 +1839,266 @@ export class Harness {
       tool: 'call_agent', name: 'call_agent', worker: agent,
       argv: [agent, task.slice(0, 200)], cwd: relDir,
     }, 'agent')
-    const spawned = this.ev('agent/spawned', {
-      agent: `worker:${agent}`, task: task.slice(0, 200), level: 1, worker: agent,
-    }, 'agent')
 
-    const before = snapshotDir(dir)
-    const toolsUsed: string[] = []
-    const res = await runWorker(agent, {
+    const run = await this.executeWorkerTask({
+      agent,
       task,
-      cwd: dir,
-      signal: this.abortCtl.signal,
+      dir,
+      label: relDir,
+      tag: `worker:${agent}`,
+      worktree: null,
       ...(typeof args.model === 'string' && args.model ? { model: args.model } : {}),
       ...(typeof args.timeout_s === 'number' && args.timeout_s > 0 ? { timeoutMs: args.timeout_s * 1000 } : {}),
+    })
+
+    this.ev('tool/result', {
+      tool: 'call_agent', status: run.ok ? 'ok' : 'error', isolation: 'none',
+      duration_ms: Date.now() - startedAt,
+      ...(run.error ? { error: run.error.slice(0, 300) } : {}),
+    }, 'agent', callEv?.id ?? null)
+
+    return { content: this.renderWorkerOutcome(run) }
+  }
+
+  /**
+   * 一次派活：N 个 worker 各干各的，各自一棵树。
+   *
+   * 为什么要有这个批量口，而不是让模型连着调 N 次 call_agent：
+   *  - 审批要一次，不是 N 次（N 次弹窗会让人闭着眼睛按同意，等于没有审批）；
+   *  - 隔离要真的隔离：同一个目录并发写，事后连“这是谁写的”都判不出来；
+   *  - 汇总要能一眼看完：谁成了、谁改了哪些文件、分支叫什么。
+   */
+  private async dispatchAgentsTool(args: Record<string, unknown>): Promise<{ content: string }> {
+    const raw = Array.isArray(args.tasks) ? args.tasks as Array<Record<string, unknown>> : []
+    const tasks = raw
+      .map((t) => ({
+        agent: String(t.agent ?? '').trim(),
+        task: String(t.task ?? '').trim(),
+        ...(typeof t.cwd === 'string' && t.cwd.trim() ? { cwd: t.cwd.trim() } : {}),
+        ...(typeof t.model === 'string' && t.model ? { model: t.model } : {}),
+        ...(typeof t.timeout_s === 'number' && t.timeout_s > 0 ? { timeoutMs: t.timeout_s * 1000 } : {}),
+      }))
+      .filter((t) => t.agent && t.task)
+
+    if (tasks.length === 0) return { content: 'dispatch_agents expects { tasks: [{ agent, task }, ...] }' }
+    if (tasks.length > 4) return { content: 'dispatch_agents takes at most 4 tasks — split what you sent into two rounds' }
+    for (const t of tasks) {
+      if (!this.workerList.some((w) => w.name === t.agent)) {
+        return { content: `no worker named "${t.agent}". installed: ${this.workerList.map((w) => w.name).join(', ') || '(none)'}` }
+      }
+    }
+
+    const wantIso = String(args.isolate ?? 'auto') !== 'none'
+    const gitReady = wantIso && await isGitRepo(this.workspace) && await hasCommit(this.workspace)
+
+    const denied = await this.askToDispatch(
+      tasks.map((t) => ({ agent: t.agent, task: t.task })),
+      gitReady ? 'in isolated worktrees' : 'in the workspace (no git worktree isolation)',
+    )
+    if (denied) return { content: denied }
+
+    const startedAt = Date.now()
+    const tagBase = (this.session?.id ?? 'run').slice(-6)
+    const callEv = this.ev('tool/call', {
+      tool: 'dispatch_agents', name: 'dispatch_agents',
+      count: tasks.length,
+      workers: tasks.map((t) => t.agent),
+      isolated: gitReady,
+    }, 'agent')
+
+    // 先把树建好再一起开跑：一边建树一边起 worker，会有一个跑在还没建完的目录里
+    const plans: Array<{ dir: string; worktree: { path: string; branch: string } | null; label: string; note?: string }> = []
+    for (let i = 0; i < tasks.length; i++) {
+      const t = tasks[i] as { agent: string; task: string; cwd?: string }
+      if (gitReady && !t.cwd) {
+        const wt = await createWorktree(this.workspace, { tag: `${tagBase}-${i + 1}`, task: t.task })
+        if ('error' in wt) {
+          plans.push({ dir: this.workspace, worktree: null, label: '.', note: `worktree 没建成（${wt.error}），这个任务在工作区里跑` })
+        } else {
+          plans.push({ dir: wt.path, worktree: { path: wt.path, branch: wt.branch }, label: wt.branch })
+        }
+        continue
+      }
+      let dir = this.workspace
+      let label = '.'
+      if (t.cwd) {
+        try { dir = this.safeJoin(t.cwd); label = t.cwd } catch { return { content: `E_PATH_ESCAPE: "${t.cwd}" is outside the workspace` } }
+      }
+      plans.push({ dir, worktree: null, label })
+    }
+
+    const runs = await Promise.all(tasks.map((t, i) => {
+      const plan = plans[i] as typeof plans[number]
+      return this.executeWorkerTask({
+        agent: t.agent,
+        task: t.task,
+        dir: plan.dir,
+        label: plan.label,
+        tag: `worker:${t.agent}#${i + 1}`,
+        worktree: plan.worktree,
+        ...(t.model ? { model: t.model } : {}),
+        ...(t.timeoutMs ? { timeoutMs: t.timeoutMs } : {}),
+      })
+    }))
+
+    const okCount = runs.filter((r) => r.ok).length
+    const lines = runs.map((r, i) => {
+      const head = `${i + 1}. ${r.agent} ${r.ok ? '✓' : '✗'} ${(r.durationMs / 1000).toFixed(1)}s` +
+        `${r.worktree ? ` · ${r.worktree.branch}` : ''}` +
+        `${r.diff ? ` · ${r.diff.files} 个文件 +${r.diff.insertions}/-${r.diff.deletions}` : r.changed.length ? ` · 改了 ${r.changed.length} 个文件` : ''}`
+      const err = r.error ? `\n   ${r.error.slice(0, 200)}` : ''
+      const note = plans[i]?.note ? `\n   ${plans[i]?.note}` : ''
+      return head + err + note
+    })
+
+    this.ev('tool/result', {
+      tool: 'dispatch_agents', status: okCount === runs.length ? 'ok' : 'error', isolation: 'none',
+      duration_ms: Date.now() - startedAt,
+      ok_count: okCount,
+      total: runs.length,
+    }, 'agent', callEv?.id ?? null)
+
+    const review = gitReady
+      ? `\n\n看改动：\n` + runs.filter((r) => r.worktree).map((r) => `  git -C ${this.workspace} diff HEAD...${r.worktree?.branch}`).join('\n') +
+        '\n合并是你的事：这些分支和 .uh/worktrees 下的树都留着，不会自动合。'
+      : ''
+    const body = runs.map((r, i) => `\n--- ${i + 1}. ${r.agent} ---\n${r.text ? r.text.slice(0, 4000) : '(no text)'}`).join('\n')
+    return {
+      content: `[派出去 ${runs.length} 个，完成 ${okCount} 个]\n${lines.join('\n')}${body}${review}`,
+    }
+  }
+
+  /** 派活审批：一次问全部，拒绝就整批不派 */
+  private async askToDispatch(tasks: Array<{ agent: string; task: string }>, where: string): Promise<string | null> {
+    const who = tasks.map((t) => t.agent).join(', ')
+    if (this.opts.approval === 'allow') {
+      this.ev('approval/resolved', { kind: 'agent', risk: 'write', decision: 'allow', auto: true }, 'user')
+      return null
+    }
+    const req: ApprovalRequest = {
+      kind: 'agent',
+      risk: 'write',
+      summary: tasks.length === 1
+        ? `hand off to ${who}: ${(tasks[0] as { task: string }).task.slice(0, 120)}`
+        : `hand off ${tasks.length} tasks to ${who}`,
+      detail: tasks.map((t, i) => `${i + 1}. [${t.agent}] ${t.task}`).join('\n'),
+      reason: `${who} runs as its own process ${where} with its own permissions — uh cannot gate what it does once it starts`,
+    }
+    const requested = this.ev('approval/requested', { ...req }, 'agent')
+    const decision = await this.approvalGate().request(req)
+    this.ev('approval/resolved', { kind: 'agent', risk: 'write', decision }, 'user', requested?.id ?? null)
+    if (decision === 'deny') {
+      return 'E_APPROVAL_DENIED: the user refused to hand this off to an external agent. ' +
+        'Do not retry with different wording and do not try to do it through another command — ' +
+        'say what you could not do and why it needed another agent.'
+    }
+    return null
+  }
+
+  /**
+   * 跑一个 worker，并把它的过程写成事件。call_agent 与 dispatch_agents 共用。
+   *
+   * 归属判据是**前后快照**（或 worktree 的 git status），不是 worker 自己的说法——
+   * 它说“我改好了”不算数，盘上真的变了才算。
+   */
+  private async executeWorkerTask(req: {
+    agent: string
+    task: string
+    dir: string
+    label: string
+    tag: string
+    worktree: { path: string; branch: string } | null
+    model?: string
+    timeoutMs?: number
+  }): Promise<WorkerTaskOutcome> {
+    const startedAt = Date.now()
+    const spawned = this.ev('agent/spawned', {
+      agent: req.tag, task: req.task.slice(0, 200), level: 1, worker: req.agent,
+      ...(req.worktree ? { branch: req.worktree.branch } : {}),
+    }, 'agent')
+
+    // 只有目录在工作区里面时，快照归属才有意义（worktree 在外面，用 git 看）
+    const inWorkspace = !req.worktree
+    const before = inWorkspace ? snapshotDir(req.dir) : null
+
+    const toolsUsed: string[] = []
+    const res = await runWorker(req.agent, {
+      task: req.task,
+      cwd: req.dir,
+      signal: this.abortCtl.signal,
+      ...(req.model ? { model: req.model } : {}),
+      ...(req.timeoutMs ? { timeoutMs: req.timeoutMs } : {}),
       onEvent: (e) => {
         if (e.type === 'tool_use' && e.tool && !toolsUsed.includes(e.tool)) toolsUsed.push(e.tool)
       },
     })
-    const after = snapshotDir(dir)
-    const changes = diffSnapshots(before, after)
 
-    // 快照是相对 dir 的；账本要的是相对工作区。不换算的话，子目录里改的文件
-    // 会被记成工作区根目录下的同名文件——产物清单里就是一条不存在的路径
-    const toWorkspaceRel = (p: string): string => {
-      const joined = nodePath.posix.join(relDir.replace(/\\/g, '/'), p.replace(/\\/g, '/'))
-      return joined.replace(/^\.\//, '')
+    let changed: Array<{ path: string; change: string }> = []
+    let diff: { files: number; insertions: number; deletions: number; entries: string[] } | undefined
+
+    if (req.worktree) {
+      diff = await worktreeDiff(req.worktree)
+      changed = diff.entries.map((e) => ({ path: e.slice(3).trim(), change: e.slice(0, 2).trim() }))
+    } else if (before) {
+      const after = snapshotDir(req.dir)
+      const d = diffSnapshots(before, after)
+      const relDir = nodePath.relative(this.workspace, req.dir).replace(/\\/g, '/') || '.'
+      // 快照是相对 dir 的；账本要的是相对工作区。不换算的话，子目录里改的文件
+      // 会被记成工作区根目录下的同名文件——产物清单里就是一条不存在的路径
+      const toWorkspaceRel = (p: string): string => {
+        const joined = nodePath.posix.join(relDir === '.' ? '' : relDir, p.replace(/\\/g, '/'))
+        return joined.replace(/^\.\//, '')
+      }
+      changed = [
+        ...d.added.map((p) => ({ path: toWorkspaceRel(p), change: 'added' })),
+        ...d.modified.map((p) => ({ path: toWorkspaceRel(p), change: 'modified' })),
+        ...d.removed.map((p) => ({ path: toWorkspaceRel(p), change: 'removed' })),
+      ]
+      // 认领：这些是“这次派活”造成的改动
+      for (const t of changed) if (t.change !== 'removed') this.writtenThisRun.add(t.path)
     }
-    const touched = [
-      ...changes.added.map((p) => ({ path: toWorkspaceRel(p), change: 'added' })),
-      ...changes.modified.map((p) => ({ path: toWorkspaceRel(p), change: 'modified' })),
-      ...changes.removed.map((p) => ({ path: toWorkspaceRel(p), change: 'removed' })),
-    ]
-    // 认领：这些是“这次派活”造成的改动。判据是前后快照，不是它自己的说法
-    for (const t of touched) if (t.change !== 'removed') this.writtenThisRun.add(t.path)
 
-    const secs = ((Date.now() - startedAt) / 1000).toFixed(1)
-    const tokens = res.usage?.total ?? 0
     this.ev('agent/finished', {
-      agent: `worker:${agent}`,
+      agent: req.tag,
       steps: res.turns ?? 0,
-      tokens,
+      tokens: res.usage?.total ?? 0,
       duration_ms: Date.now() - startedAt,
       stopped_by: res.ok ? 'model' : 'error',
       ...(res.sessionId ? { session_id: res.sessionId } : {}),
-      changed: touched.length,
+      changed: changed.length,
+      ...(req.worktree ? { branch: req.worktree.branch } : {}),
       ...(res.error ? { error: res.error.slice(0, 200) } : {}),
     }, 'agent', spawned?.id ?? null)
 
-    const summary = res.ok
-      ? `[${agent} ok · ${secs}s${res.turns ? ` · ${res.turns} turns` : ''}${tokens ? ` · ${tokens} tokens` : ''}` +
-        `${toolsUsed.length ? ` · tools: ${toolsUsed.slice(0, 8).join(', ')}` : ''}]`
-      : `[${agent} failed · ${secs}s] ${res.error ?? 'unknown error'}`
+    return {
+      agent: req.agent,
+      ok: res.ok,
+      text: res.text,
+      durationMs: Date.now() - startedAt,
+      changed,
+      toolsUsed,
+      worktree: req.worktree,
+      ...(diff ? { diff } : {}),
+      ...(res.error ? { error: res.error } : {}),
+      ...(res.sessionId ? { sessionId: res.sessionId } : {}),
+      ...(res.turns !== undefined ? { turns: res.turns } : {}),
+      ...(res.usage ? { usage: res.usage } : {}),
+    }
+  }
 
-    const changedBlock = touched.length
-      ? `\n\nchanged ${touched.length} file(s) in ${relDir}:\n` +
-        touched.slice(0, 40).map((t) => `  ${t.change}: ${t.path}`).join('\n')
+  /** 单个 worker 的结果怎么念给模型听：结论、它用了什么、改了哪些文件 */
+  private renderWorkerOutcome(r: WorkerTaskOutcome): string {
+    const secs = (r.durationMs / 1000).toFixed(1)
+    const tokens = r.usage?.total ?? 0
+    const summary = r.ok
+      ? `[${r.agent} ok · ${secs}s${r.turns ? ` · ${r.turns} turns` : ''}${tokens ? ` · ${tokens} tokens` : ''}` +
+        `${r.toolsUsed.length ? ` · tools: ${r.toolsUsed.slice(0, 8).join(', ')}` : ''}]`
+      : `[${r.agent} failed · ${secs}s] ${r.error ?? 'unknown error'}`
+    const changedBlock = r.changed.length
+      ? `\n\nchanged ${r.changed.length} file(s):\n` +
+        r.changed.slice(0, 40).map((t) => `  ${t.change}: ${t.path}`).join('\n')
       : '\n\n(no files changed)'
-
-    // 不在这里再发一条 tool/output：agent loop 会为每次工具调用补一条，
-    // 返回的 content 就是它记的内容。两个真相源在界面上就是两行，用户会以为
-    // 它调了两次。结构化信息走 agent/spawned 与 agent/finished
-    this.ev('tool/result', {
-      tool: 'call_agent', status: res.ok ? 'ok' : 'error', isolation: 'none',
-      duration_ms: Date.now() - startedAt,
-      ...(res.error ? { error: res.error.slice(0, 300) } : {}),
-    }, 'agent', callEv?.id ?? null)
-
-    const body = res.text ? res.text.slice(0, 20000) : '(no text)'
-    return { content: `${summary}\n${body}${changedBlock}` }
+    return `${summary}\n${r.text ? r.text.slice(0, 20000) : '(no text)'}${changedBlock}`
   }
 
   /**
@@ -2078,6 +2305,7 @@ export class Harness {
     // 内置的派活工具：不进 registry（registry 是插件的地盘），但必须能被模型调到。
     // 漏掉这一行时症状是「模型调了、没报错、也没干活」——最贵的一种静默失败
     if (name === 'call_agent') return await this.callAgentTool(args)
+    if (name === 'dispatch_agents') return await this.dispatchAgentsTool(args)
 
     const isMcp = this.mcp.has(name)
     const tool = this.toolRegistry.get(name)

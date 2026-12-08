@@ -5732,6 +5732,14 @@ function toolArg(p, k){
   return m ? m[1] : '';
 }
 
+/** ['claude','claude','codex'] → 'claude×2, codex'：同一个 agent 派两个，别写成 claude×claude */
+function summarizeWorkers(list){
+  if (!Array.isArray(list) || !list.length) return '';
+  const n = new Map();
+  for (const w of list) n.set(String(w), (n.get(String(w)) || 0) + 1);
+  return [...n.entries()].map(([w, c]) => (c > 1 ? w + '×' + c : w)).join(', ');
+}
+
 function toolLine(p){
   const t = String((p && p.tool) || '');
   const A = toolArgs(p);
@@ -5764,6 +5772,11 @@ function toolLine(p){
   if (t === 'run_skill_script') return { icon: '⌘', text: ('运行脚本 ' + arg('script')).trim() };
   if (t === 'spawn_agent' || t === 'delegate') return { icon: '↳', text: '分一部分活给子 agent' };
   // 派活给外部 agent：行首要说清“给了谁、干什么”，而不是只显示工具名 call_agent
+  if (t === 'dispatch_agents'){
+    const n = Number(p.count ?? (Array.isArray(A.tasks) ? A.tasks.length : 0)) || 0;
+    const who = summarizeWorkers(p.workers);
+    return { icon: '⇢', text: '派出 ' + n + ' 个 agent' + (who ? '（' + who + '）' : '') + (p.isolated ? ' · 各一棵树' : '') };
+  }
   if (t === 'call_agent'){
     const who = String((p && p.worker) || arg('agent') || '外部 agent');
     const task = String(arg('task') || (Array.isArray(p && p.argv) ? p.argv[1] : '') || '');

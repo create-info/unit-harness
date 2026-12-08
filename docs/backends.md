@@ -114,8 +114,28 @@ codex 的三条专门处理（都是真机跑出来的）：
   出第一条，15 分钟才结束），用户看到的是“超时”，真相在那几行重连里
 - `thread_id` 记进 `agent/finished.session_id`，以后续话要它
 
+## 并行：dispatch_agents（每个 worker 一棵 git worktree）
+
+```json
+{ "tasks": [ { "agent": "claude", "task": "改 parser 的日期解析" },
+             { "agent": "codex",  "task": "给 parser 补回归测试" } ],
+  "isolate": "auto" }
+```
+
+- **一次审批**，不是 N 次（N 次弹窗会让人闭着眼睛按同意）
+- 仓库有 commit 时每个任务一棵 `git worktree` + 分支 `uh/<session>-<i>-<slug>`，
+  两个 agent 写同一个文件名也不会互相覆盖
+- 不是 git 仓库时照跑，但**明说不隔离**（approval 理由里写出来，输出里也不声称分支）
+- 汇总按人话给：`1. claude ✓ 12.3s · uh/xxx · 2 个文件 +30/-4`，附 `git diff HEAD...<branch>` 的复核命令
+- **不自动 merge、不自动删树**：合并是人的决定。树留在 `.uh/worktrees/`（已在 JUNK_DIRS 里，
+  不会污染产物清单与 checkpoint）
+- 新文件默认 untracked，`git diff HEAD --numstat` 看不见 → 先 `git add -A -N` 再统计，
+  否则报告会写“改了 1 个文件 +0/-0”
+- 上限 4 个任务：再多的“并行”只是把机器打满，人反而看不清
+
 ## 还没做
 
 - dsh 的 worker 适配（同一个 `runWorker` 分发口）
+- 把 worker 的 branch 渲进界面（现在只在事件里有，界面要点了派活行才看得到）
 - `role: 'worker'` 的 backend 声明（目前 worker 走工具，不走 backend）
 - pty 托管模式（抓屏幕的 agent 只能托管，不能指挥）
