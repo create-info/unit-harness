@@ -5018,17 +5018,103 @@ function crumbOf(path){
 
 async function openDiffPane(path, seq){
   const pane = $('#diffPane');
+  DP_BRANCH = '';
   DP_PATH = path;
   DP_SEQ = seq || 0;
   DP_MODE = 'file';
   const mb = $('#dpMode');
-  if (mb) mb.textContent = '显示更改';
+  if (mb){ mb.textContent = '显示更改'; mb.disabled = false; mb.classList.remove('on'); }
+  const op = $('#dpOpen');
+  if (op) op.style.display = '';
   $('#dpFile').textContent = crumbOf(path);
   $('#dpFile').title = path;
   $('#dpStat').textContent = '';
   pane.classList.add('on');
   pane.setAttribute('aria-hidden', 'false');
   await paintPane();
+}
+
+/**
+ * 一个 worker 的分支：整棵树里的改动当成一个多文件 diff 看。
+ *
+ * 为什么单独一条路，而不是把 worker 的每个文件塞进产物清单：那些文件在
+ * `.uh/worktrees/<...>` 里，不在工作区；而且人要看的是「这个 worker 整体
+ * 干了什么」，不是一个一个点开。分支 = 它这次的全部。
+ */
+let DP_BRANCH = '';
+
+async function openBranchDiff(branch){
+  const pane = $('#diffPane');
+  DP_PATH = '';
+  DP_BRANCH = String(branch);
+  DP_MODE = 'branch';
+  const mb = $('#dpMode');
+  if (mb){ mb.textContent = '分支对比'; mb.disabled = true; mb.classList.add('on'); }
+  // 分支模式没有“当前文件”，编辑器按钮留着只会点了没反应
+  const op = $('#dpOpen');
+  if (op) op.style.display = 'none';
+  $('#dpFile').textContent = DP_BRANCH;
+  $('#dpFile').title = DP_BRANCH + ' — 这个 worker 的全部改动';
+  $('#dpStat').textContent = 'loading…';
+  pane.classList.add('on');
+  pane.setAttribute('aria-hidden', 'false');
+  await renderBranchDiff();
+}
+
+async function renderBranchDiff(){
+  const body = $('#dpBody');
+  const branch = DP_BRANCH;
+  body.classList.add('diff');
+  body.innerHTML = '<div class="dpempty">loading…</div>';
+  try {
+    const q = '/api/worker-diff?session=' + encodeURIComponent(CURRENT_SID)
+      + '&branch=' + encodeURIComponent(branch);
+    const r = await fetch(q).then((x) => x.json());
+    if (DP_MODE !== 'branch' || DP_BRANCH !== branch) return;   // 迟到的响应不许覆盖新的
+    body.innerHTML = '';
+    if (r.error){ body.innerHTML = '<div class="dpempty">' + esc(r.error) + '</div>'; $('#dpStat').textContent = ''; return }
+    if (!r.diff || !r.diff.trim()){
+      body.innerHTML = '<div class="dpempty">这个分支和基线没有差别——可能已经被合并，或者它什么都没改。</div>';
+      $('#dpStat').textContent = '';
+      return;
+    }
+    for (const ln of unifiedDiffLines(r.diff)) body.appendChild(ln);
+    const files = (r.files || []).length;
+    $('#dpStat').innerHTML = '<span class="add">+' + (r.insertions || 0) + '</span> <span class="del">−' + (r.deletions || 0) + '</span>'
+      + (files ? ' · ' + files + ' 个文件' : '');
+  } catch (e) {
+    if (DP_BRANCH === branch) body.innerHTML = '<div class="dpempty">' + esc(String(e.message || e)) + '</div>';
+  }
+}
+
+/** 把 `git diff` 的原文翻成行：文件头、hunk、增、删、上下文各一色 */
+function unifiedDiffLines(text){
+  const out = [];
+  let sawFile = false;
+  for (const raw of String(text).split('\n')) {
+    if (raw.startsWith('diff --git')){
+      const m = / b\/(.+)$/.exec(raw);
+      const path = m ? m[1] : raw;
+      const head = document.createElement('div');
+      head.className = 'ln hunk';
+      head.style.fontWeight = '600';
+      const c = document.createElement('span'); c.className = 'c'; c.textContent = '▸ ' + path;
+      head.appendChild(c);
+      out.push(head);
+      sawFile = true;
+      continue;
+    }
+    // 这些行只说 git 自己怎么算的，读 diff 的人不需要
+    if (/^(index |new file mode|deleted file mode|similarity index|rename (from|to) |old mode|new mode)/.test(raw)) continue;
+    if (raw.startsWith('+++') || raw.startsWith('---')) continue;
+    if (raw.startsWith('@@')) { out.push(mk('hunk', raw, '')); continue }
+    if (raw.startsWith('+')) out.push(mk('add', raw.slice(1), ''));
+    else if (raw.startsWith('-')) out.push(mk('del', raw.slice(1), ''));
+    else if (raw.startsWith('\\')) continue;               // \ No newline at end of file
+    else out.push(mk('', raw.replace(/^ /, ''), ''));
+  }
+  if (!sawFile) out.push(mk('hunk', '(empty diff)', ''));
+  return out;
 }
 
 /** 按当前模式重画：默认给原文（带行号），点了「显示更改」才给前后对比。 */
@@ -5923,8 +6009,16 @@ function render(kind, p){
       const changed = typeof p.changed === 'number'
         ? (p.changed === 0 ? ' · 没改文件' : ' · 改了 ' + p.changed + ' 个文件')
         : '';
-      row('ok', '✓ ' + name + (isWorker ? ' 完成' : ' finished') + ' · ' + p.steps +
-        (isWorker ? ' 轮' : ' steps') + changed + (secs ? ' · ' + secs : ''));
+      const line = row('ok', '✓ ' + name + (isWorker ? ' 完成' : ' finished') + ' · ' + p.steps +
+        (isWorker ? ' 轮' : ' steps') + changed + (secs ? ' · ' + secs : '') +
+        (p.branch ? ' <span class="okmark">· 看改动 ›</span>' : ''));
+      // 有分支的 worker：点这一行看它整棵树的 diff。并入工作区的活没有分支，
+      // 那种情况下它改的文件已经在产物清单里，不需要第二条路
+      if (p.branch){
+        line.classList.add('expandable');
+        line.title = String(p.branch) + ' — 点开看这个 worker 的全部改动';
+        line.onclick = () => openBranchDiff(String(p.branch));
+      }
       break;
     }
     // llm/response 不显示成一行流水——工具调用行紧接着就会出现，多一行统计只是噪音。

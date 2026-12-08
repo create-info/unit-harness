@@ -13,7 +13,7 @@
  *   slow       睡 5 秒（用来测超时/中断）
  *   noop       什么都不改，只回一句话
  */
-import { writeFileSync } from 'node:fs'
+import { writeFileSync, appendFileSync } from 'node:fs'
 
 const argv = process.argv.slice(2)
 
@@ -75,6 +75,12 @@ if (mode === 'slow') {
     },
   })
   if (mode === 'ok') writeFileSync('made-by-worker.txt', 'written by the worker\n')
+  // 也让演示/测试能看到“改已有文件”的 diff（新增文件时 diff 只有 + 行）
+  if (mode === 'ok' && process.env.FAKE_CLAUDE_TOUCH) {
+    for (const f of process.env.FAKE_CLAUDE_TOUCH.split(',')) {
+      try { appendFileSync(f.trim(), '// touched by the worker\n') } catch { /* 无所谓 */ }
+    }
+  }
   emit({
     type: 'user',
     message: { role: 'user', content: [{ type: 'tool_result', content: 'ok', is_error: false }] },

@@ -1351,6 +1351,80 @@ export async function startServer(opts: ServeOptions = {}): Promise<{
       return
     }
 
+    /**
+     * 一个 worker 那棵树里的改动。
+     *
+     * 走 git 而不是工作区快照：worker 跑在 `.uh/worktrees/<...>` 里，那些文件
+     * 不在工作区，产物清单和检查点都看不见它们——可那恰恰是“它干了什么”。
+     * 分支名来自事件，但**不能信事件**：先按白名单校验，再用参数数组调 git，
+     * 绝不拼 shell 字符串。
+     */
+    if (req.method === 'GET' && url.pathname === '/api/worker-diff') {
+      const sessionId = url.searchParams.get('session') ?? ''
+      const branch = url.searchParams.get('branch') ?? ''
+      if (!sessionId || !branch) { json(res, 400, { error: 'session and branch are required' }); return }
+      if (!/^uh\/[A-Za-z0-9._\-\/]+$/.test(branch) || branch.includes('..')) {
+        json(res, 400, { error: 'not a worker branch name' }); return
+      }
+      try {
+        const store = new EventStore()
+        const ws = store.get(sessionId)?.workspace ?? ''
+        if (!ws || !existsSync(ws)) { json(res, 404, { error: 'no such session workspace' }); return }
+        const run = (args: string[]): string =>
+          execFileSync('git', ['-C', ws, ...args], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
+
+        // worker 的改动是**未提交**的（我们不让它 commit，决策权留给人）。
+        // 所以不能 diff 分支尖端——那样永远是空的。先找这棵树的目录，
+        // 在里面 diff 工作区；找不到树时才退回按分支比。
+        let wtDir = ''
+        try {
+          const blocks = run(['worktree', 'list', '--porcelain']).split('\n\n')
+          for (const b of blocks) {
+            const p = /^worktree (.+)$/m.exec(b)
+            const r = /^branch refs\/heads\/(.+)$/m.exec(b)
+            if (p && r && r[1] === branch) { wtDir = p[1] ?? ''; break }
+          }
+        } catch { /* 没有 worktree 列表就按分支比 */ }
+
+        const gargs = wtDir ? ['-C', wtDir] : ['-C', ws]
+        const g = (args: string[]): string =>
+          execFileSync('git', [...gargs, ...args], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
+
+        let diff = ''
+        try {
+          if (wtDir) {
+            // 新文件是 untracked，diff 里看不见；-N 只动索引、不提交，正好让它们出现
+            try { g(['add', '-A', '-N']) } catch { /* 空树也不该挡着看 */ }
+            diff = g(['diff', '--no-color', 'HEAD'])
+          } else {
+            diff = g(['diff', '--no-color', 'HEAD...' + branch])
+          }
+        } catch {
+          json(res, 404, { error: `看不了这个分支「${branch}」——它可能已经被删了，或这个工作区不是它的仓库。` })
+          return
+        }
+        let files: Array<{ path: string; added: number; removed: number }> = []
+        try {
+          files = (wtDir ? g(['diff', '--numstat', 'HEAD']) : g(['diff', '--numstat', 'HEAD...' + branch]))
+            .split('\n').filter(Boolean).map((l) => {
+              const [a, d, p] = l.split('\t')
+              return { path: p ?? '', added: a === '-' ? 0 : Number(a), removed: d === '-' ? 0 : Number(d) }
+            })
+        } catch { /* 数不出来不算错，diff 还在 */ }
+
+        json(res, 200, {
+          branch,
+          diff,
+          files,
+          insertions: files.reduce((n, f) => n + f.added, 0),
+          deletions: files.reduce((n, f) => n + f.removed, 0),
+        })
+      } catch (err) {
+        json(res, 500, { error: err instanceof Error ? err.message : String(err) })
+      }
+      return
+    }
+
     // ---- 检查点与回退 ------------------------------------------------------
     // 「回到某一轮之前」是本地 agent 最该有、最容易做错的一件事：
     // 回退要真把文件写回去，而不是只在界面上把那段对话藏起来。
