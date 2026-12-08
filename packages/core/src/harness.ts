@@ -42,6 +42,8 @@ import { loadBackend, NATIVE_CAPS } from './backend/load.ts'
 import { availableWorkers, runWorker, describeWorkers } from './worker/index.ts'
 import type { WorkerInfo } from './worker/index.ts'
 import { createWorktree, worktreeDiff, isGitRepo, hasCommit } from './worker/worktree.ts'
+import { detectTestCommand, runTests, describeVerify } from './worker/verify.ts'
+import type { VerifyResult } from './worker/verify.ts'
 import type { AgentBackend, BackendBridge, BackendCaps, BackendResult } from './backend/types.ts'
 import type { LandlockHelper } from './sandbox/landlock.ts'
 import { findBwrap, buildBwrapArgv } from './sandbox/bwrap.ts'
@@ -145,6 +147,11 @@ export interface HarnessOptions {
   resumeSessionId?: string
   /** CLI 注入的版本号，写进 session/start */
   harnessVersion?: string
+  /**
+   * 派活之后要不要替用户跑一遍仓库的测试。auto（默认）＝认得出命令就跑，
+   * off ＝一律不跑。认不出命令时永远不跑：绝不自编一个命令去跑别人的代码。
+   */
+  verify?: 'auto' | 'off'
   /** 日志写 stderr 而不是 stdout。stdio 协议（ACP）必须打开这个 */
   logToStderr?: boolean
   /** 事件回调，CLI 用来实时打印进度 */
@@ -223,6 +230,8 @@ interface WorkerTaskOutcome {
   sessionId?: string
   turns?: number
   usage?: { input: number; output: number; total: number }
+  /** 派活之后 uh 自己跑的那一遍测试（不是 worker 声称的结果） */
+  verify?: VerifyResult
 }
 
 export interface LoadedPlugin {
@@ -1942,10 +1951,15 @@ export class Harness {
     }))
 
     const okCount = runs.filter((r) => r.ok).length
+    const tested = runs.filter((r) => r.verify?.ran)
+    const passed = tested.filter((r) => r.verify?.ok).length
     const lines = runs.map((r, i) => {
+      const verdict = r.verify?.ran
+        ? (r.verify.ok ? ' · 测试过' : r.verify.timedOut ? ' · 测试超时' : ' · 测试没过')
+        : ''
       const head = `${i + 1}. ${r.agent} ${r.ok ? '✓' : '✗'} ${(r.durationMs / 1000).toFixed(1)}s` +
         `${r.worktree ? ` · ${r.worktree.branch}` : ''}` +
-        `${r.diff ? ` · ${r.diff.files} 个文件 +${r.diff.insertions}/-${r.diff.deletions}` : r.changed.length ? ` · 改了 ${r.changed.length} 个文件` : ''}`
+        `${r.diff ? ` · ${r.diff.files} 个文件 +${r.diff.insertions}/-${r.diff.deletions}` : r.changed.length ? ` · 改了 ${r.changed.length} 个文件` : ''}` + verdict
       const err = r.error ? `\n   ${r.error.slice(0, 200)}` : ''
       const note = plans[i]?.note ? `\n   ${plans[i]?.note}` : ''
       return head + err + note
@@ -1963,8 +1977,11 @@ export class Harness {
         '\n合并是你的事：这些分支和 .uh/worktrees 下的树都留着，不会自动合。'
       : ''
     const body = runs.map((r, i) => `\n--- ${i + 1}. ${r.agent} ---\n${r.text ? r.text.slice(0, 4000) : '(no text)'}`).join('\n')
+    const testSummary = tested.length && passed < tested.length
+      ? `，测试 ${passed}/${tested.length} 过 —— 没过的那些分支别合并，先让它修`
+      : tested.length ? `，测试全过（${tested.length} 个）` : ''
     return {
-      content: `[派出去 ${runs.length} 个，完成 ${okCount} 个]\n${lines.join('\n')}${body}${review}`,
+      content: `[派出去 ${runs.length} 个，完成 ${okCount} 个${testSummary}]\n${lines.join('\n')}${body}${review}`,
     }
   }
 
@@ -2033,6 +2050,8 @@ export class Harness {
       },
     })
 
+    /** worker 自己的耗时：测试是在它之后才跑的，不能算进它头上 */
+    const workerMs = Date.now() - startedAt
     let changed: Array<{ path: string; change: string }> = []
     let diff: { files: number; insertions: number; deletions: number; entries: string[] } | undefined
 
@@ -2062,7 +2081,7 @@ export class Harness {
       agent: req.tag,
       steps: res.turns ?? 0,
       tokens: res.usage?.total ?? 0,
-      duration_ms: Date.now() - startedAt,
+      duration_ms: workerMs,
       stopped_by: res.ok ? 'model' : 'error',
       ...(res.sessionId ? { session_id: res.sessionId } : {}),
       changed: changed.length,
@@ -2070,11 +2089,32 @@ export class Harness {
       ...(res.error ? { error: res.error.slice(0, 200) } : {}),
     }, 'agent', spawned?.id ?? null)
 
+    // 它说改完了。现在轮到证据：改过文件就替用户跑一遍这个仓库自己的测试。
+    // 认不出命令 / 用户关了，就不跑——绝不编一个命令去跑别人的代码。
+    // 顺序上是「完成 → 测试」：反过来读起来像“测试过了，然后才完成”。
+    let verify: VerifyResult | undefined
+    const verifyOn = (this.opts.verify ?? (process.env.UH_VERIFY === 'off' ? 'off' : 'auto')) !== 'off'
+    if (verifyOn && changed.length > 0) {
+      const cmd = detectTestCommand(req.dir)
+      if (cmd) {
+        const v = await runTests(req.dir, cmd, { timeoutMs: 300_000, signal: this.abortCtl.signal })
+        verify = v
+        this.ev('verification/ran', {
+          command: v.command ?? cmd.display,
+          ok: v.ok === true,
+          exit_code: v.exitCode ?? null,
+          duration_ms: v.durationMs ?? 0,
+          timed_out: v.timedOut === true,
+          worker: req.tag,
+        }, 'environment', spawned?.id ?? null)
+      }
+    }
+
     return {
       agent: req.agent,
       ok: res.ok,
       text: res.text,
-      durationMs: Date.now() - startedAt,
+      durationMs: workerMs,
       changed,
       toolsUsed,
       worktree: req.worktree,
@@ -2083,10 +2123,11 @@ export class Harness {
       ...(res.sessionId ? { sessionId: res.sessionId } : {}),
       ...(res.turns !== undefined ? { turns: res.turns } : {}),
       ...(res.usage ? { usage: res.usage } : {}),
+      ...(verify ? { verify } : {}),
     }
   }
 
-  /** 单个 worker 的结果怎么念给模型听：结论、它用了什么、改了哪些文件 */
+  /** 单个 worker 的结果怎么念给模型听：结论、它用了什么、改了哪些文件、测试过没过 */
   private renderWorkerOutcome(r: WorkerTaskOutcome): string {
     const secs = (r.durationMs / 1000).toFixed(1)
     const tokens = r.usage?.total ?? 0
@@ -2098,7 +2139,19 @@ export class Harness {
       ? `\n\nchanged ${r.changed.length} file(s):\n` +
         r.changed.slice(0, 40).map((t) => `  ${t.change}: ${t.path}`).join('\n')
       : '\n\n(no files changed)'
-    return `${summary}\n${r.text ? r.text.slice(0, 20000) : '(no text)'}${changedBlock}`
+
+    // 测试结论放在最后：模型读到一段自述之后，最后看到的是「真的过了没有」。
+    // 失败时带上输出的尾巴，否则它只会回一句“我再改改”，看不见第一处报错。
+    let verifyBlock = ''
+    if (r.verify?.ran) {
+      const line = describeVerify(r.verify)
+      const tail = r.verify.ok ? '' : (r.verify.output ? `\n${r.verify.output.slice(-2500)}` : '')
+      verifyBlock = `\n\n${line}${tail}`
+      if (!r.verify.ok) {
+        verifyBlock += '\n\n这不算完成：代码在盘上，但测试没过。要么修，要么把它改回原样，别对用户说已经改好了。'
+      }
+    }
+    return `${summary}\n${r.text ? r.text.slice(0, 20000) : '(no text)'}${changedBlock}${verifyBlock}`
   }
 
   /**

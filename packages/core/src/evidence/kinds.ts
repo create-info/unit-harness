@@ -27,7 +27,9 @@ export const SESSION_KINDS = [
   'tool/call', 'tool/result', 'tool/output',
   'artifact/emitted',
   'plan/updated',
-  'verification/asserted',
+  // 模型自己声称验过 vs uh 真的跑了测试：两件事必须分开记，
+  // 否则事后看日志分不清"它说过了"和"真的过了"
+  'verification/asserted', 'verification/ran',
   'recipe/started', 'recipe/checked',
   'approval/requested', 'approval/resolved',
   'hook/execution',
@@ -56,6 +58,7 @@ const REQUIRED: Partial<Record<SessionKind, string[]>> = {
   'tool/call': ['tool'],
   'tool/result': ['tool', 'status', 'isolation'],
   'verification/asserted': ['assertion', 'result'],
+  'verification/ran': ['command', 'ok'],
   'hook/execution': ['hook_name', 'event', 'decision'],
   'artifact/emitted': ['path', 'sha256', 'source'],
   'plan/updated': ['steps'],

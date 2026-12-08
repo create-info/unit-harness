@@ -591,6 +591,14 @@ function printEvent(kind: string, p: Record<string, unknown>): void {
       console.log(`  ⚙ ${p.tool as string}: ${detail.replace(/\s+/g, ' ').slice(0, 110)}`)
       break
     }
+    case 'verification/ran': {
+      // uh 自己跑的测试，和模型说“我验过了”不是一回事，界面上要能分开认
+      const okv = p.ok === true
+      const secs = ((p.duration_ms as number ?? 0) / 1000).toFixed(1)
+      const verdict = p.timed_out ? '测试超时' : okv ? '测试通过' : `测试没过（exit ${String(p.exit_code ?? '?')}）`
+      console.log(`  ${okv ? '✓' : '✗'} ${verdict}：${String(p.command)} · ${secs}s`)
+      break
+    }
     case 'tool/result': {
       const ok = p.status === 'ok'
       const exit = p.exit_code

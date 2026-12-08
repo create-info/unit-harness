@@ -6091,6 +6091,16 @@ function render(kind, p){
       LASTTOOL.set('__last__', el);
       break;
     }
+    case 'verification/ran': {
+      // uh 自己跑的测试：通过就一行绿的，没过就把输出尾巴挂上——
+      // 只说“测试没过”等于让人自己去翻终端
+      const okv = p.ok === true;
+      const secs = ((p.duration_ms || 0) / 1000).toFixed(1);
+      const what = p.timed_out ? '测试超时' : okv ? '测试通过' : '测试没过';
+      const el = row(okv ? 'ok' : 'bad', (okv ? '✓ ' : '✗ ') + what + ' · ' + esc(String(p.command || '')) + ' · ' + secs + 's');
+      if (p.worker) el.title = String(p.worker);
+      break;
+    }
     case 'tool/result': {
       // 一步一行。Codex 的 transcript 也是这个形状：一条命令一行，成功只在行首
       // 换个记号，从不追加一条「Done」。之前每次调用都新起一行，几百步下来

@@ -133,6 +133,32 @@ codex 的三条专门处理（都是真机跑出来的）：
   否则报告会写“改了 1 个文件 +0/-0”
 - 上限 4 个任务：再多的“并行”只是把机器打满，人反而看不清
 
+## 派完之后替用户跑一遍测试
+
+worker 说「改好了」是自述。能收的证据只有两样：盘上的 diff，和测试真的过了。
+改了文件就自动跑一次（`verify: 'auto'`，默认开；`UH_VERIFY=off` 关掉）。
+
+认得出来的命令（按顺序，认不出就不跑）：
+
+| 什么时候 | 跑什么 |
+|---|---|
+| `package.json` 有真的 `scripts.test` | `npm test`（有 pnpm/yarn/bun 锁文件就用对应那个） |
+| `go.mod` | `go test ./...` |
+| `Cargo.toml` | `cargo test --quiet` |
+| `pyproject.toml` / `pytest.ini` / 有 `tests/` | `python -m pytest -q`（有 `.venv` 用它） |
+| `Makefile` 里有 `test:` | `make test` |
+
+四条纪律：
+
+- **不自编命令**：认不出来就不跑，绝不用一个猜的命令去跑别人的代码
+- **不装依赖**：测试要跑起来得先 `npm install` 时，就让它失败并如实报告
+- **有上限**：默认 300s，超时杀进程，报告写「超时」而不是「失败」（处置完全不同）
+- **不冒充模型的话**：`verification/ran` 的 source 是 `environment`，和模型自己
+  `verification/asserted` 分开记——事后看日志能分清「它说过了」和「真的过了」
+
+失败时模型拿到的不只是 `exit 1`，还有输出尾巴和一句「这不算完成：代码在盘上，
+但测试没过」。不写这句，它就会跟用户说「改好了」。
+
 ## 丢掉一个 worker
 
 界面上打开一个 worker 的分支 → 头部「丢弃这棵树」→ `POST /api/worker-discard`。
