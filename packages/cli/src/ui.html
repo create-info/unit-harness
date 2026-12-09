@@ -5405,17 +5405,27 @@ $('#dpMerge')?.addEventListener('click', async () => {
       setTimeout(() => { btn.textContent = was; btn.disabled = false; btn.title = ''; }, 6000);
       return;
     }
+    // 合并之后的结果要再跑一次测试：每棵树各自绿，合起来不一定绿。
+    // 这件事必须当场落在屏幕上——只说“已合并”，红的合入就成了静默的事故。
+    const post = r.postMerge || { ran:false, ok:true };
+    const bad = post.ran && post.ok === false && !post.preExisting;
+    const preRed = post.ran && post.ok === false && post.preExisting;
+    const markText = bad ? ' · 已合并，但合完测试没过'
+      : preRed ? ' · 已合并 · 合完仍红（基线就红）'
+        : post.ran ? ' · 已合并 · 合完测试过' : ' · 已合并';
     const row = WORKER_ROWS.get(branch);
     if (row){
       row.classList.remove('expandable');
       row.onclick = null;
-      row.title = '';
-      const mark = row.querySelector('.okmark');
-      if (mark) mark.textContent = ' · 已合并';
-      else row.querySelector('.c').insertAdjacentHTML('beforeend', ' <span class="okmark">· 已合并</span>');
+      row.title = bad ? ('合并结果跑「' + post.command + '」没过——需要人看一眼，必要时回退这个合并') : '';
+      if (bad) row.classList.add('bad');
+      const mk = row.querySelector('.okmark');
+      if (mk) mk.textContent = markText;
+      else row.querySelector('.c').insertAdjacentHTML('beforeend', ' <span class="okmark">' + markText + '</span>');
     }
     WORKER_ROWS.delete(branch);
     closeDiffPane();
+    if (typeof loadPending === 'function' && CURRENT_SID) loadPending(CURRENT_SID);
   } catch (e) {
     btn.textContent = '✕ ' + String(e.message || e).slice(0, 40);
     setTimeout(() => { btn.textContent = was; btn.disabled = false; }, 4000);

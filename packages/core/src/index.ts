@@ -10,6 +10,8 @@ export type {
 } from './backend/types.ts'
 export type { HarnessOptions, LoadedPlugin, LogLevel } from './harness.ts'
 export { probeIsolation, describeIsolation } from './sandbox/probe.ts'
+export { detectTestCommand, runTests, describeVerify } from './worker/verify.ts'
+export type { VerifyResult, TestCommand } from './worker/verify.ts'
 export { EventStore } from './evidence/store.ts'
 export type { SessionEvent, SessionMeta } from './evidence/store.ts'
 export { SESSION_KINDS } from './evidence/kinds.ts'

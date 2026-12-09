@@ -23,7 +23,7 @@ import {
   windowFromModelEntry,
   workspaceDir, writeConfig } from '@unit-harness/core'
 import { describeTool, describeToolResult, describeThinking, describeFilesChanged, normalizeBudget, WatchManager } from '@unit-harness/core'
-import { JUNK_DIRS, isVenvDir } from '@unit-harness/core'
+import { JUNK_DIRS, isVenvDir, detectTestCommand, runTests } from '@unit-harness/core'
 import type { IncomingMessage } from '@unit-harness/core'
 import {
   loadMcpServers, discoverSkills, skillRoots, globalMcpConfigPath, projectMcpConfigPath,
@@ -1461,7 +1461,35 @@ export async function startServer(opts: ServeOptions = {}): Promise<{
         }
         const commit = gitAt(ws, ['rev-parse', 'HEAD']).trim()
 
-        // 6) 合完清场：树和分支都没有存在的理由了
+        // 6) 合完在**合并结果**上再跑一次：每棵树各自绿，合起来不一定绿。
+        //    这一步不能说“应该没事”——分支 A 和 B 各自把测试改绿，合完互相抵消的情况真的有。
+        // 基线本来就红的仓库：合完这次红，仍然说不清是谁的——挂上 preExisting，
+        // 免得把“本来就坏”又算到这次合并头上。
+        let post: { ran: boolean; ok: boolean; command: string; timedOut?: boolean; preExisting?: boolean } =
+          { ran: false, ok: true, command: '' }
+        if (process.env.UH_VERIFY !== 'off') {
+          const tc = detectTestCommand(ws)
+          if (tc) {
+            const r = await runTests(ws, tc, { timeoutMs: 300_000 })
+            post = {
+              ran: r.ran,
+              ok: r.ok === true,
+              command: r.command ?? tc.display,
+              ...(r.timedOut ? { timedOut: true } : {}),
+              ...(r.ok ? {} : verified?.preExisting ? { preExisting: true } : {}),
+            }
+            try {
+              store.reopen(sessionId)
+              store.append(sessionId, 'verification/ran', {
+                command: post.command, ok: post.ok, exit_code: r.exitCode ?? null,
+                duration_ms: r.durationMs ?? 0, phase: 'post-merge', branch,
+                ...(post.preExisting ? { pre_existing: true } : {}),
+              }, { source: 'environment' })
+            } catch { /* 记不上不影响合并本身 */ }
+          }
+        }
+
+        // 7) 合完清场：树和分支都没有存在的理由了
         gitTry(ws, ['worktree', 'remove', '--force', wtDir])
         const branchDeleted = gitTry(ws, ['branch', '-D', branch]).ok
 
@@ -1477,6 +1505,7 @@ export async function startServer(opts: ServeOptions = {}): Promise<{
           ok: true, branch, target, commit,
           verified: verified?.ok === true,
           branchDeleted,
+          postMerge: post,
         })
       } catch (err) {
         json(res, 500, { error: err instanceof Error ? err.message : String(err) })

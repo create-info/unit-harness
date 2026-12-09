@@ -168,6 +168,31 @@ test('测试过了就合：内容进主分支，树和分支清场，日志留 s
   assert.equal(merged.length, 1)
   assert.equal(merged[0].payload.commit, body.commit)
   assert.equal(merged[0].payload.verified, true)
+  assert.equal(body.postMerge.ran, true, 'the merged result is tested again')
+  assert.equal(body.postMerge.ok, true)
+})
+
+test('每棵树各自绿，合起来不一定绿：合并后在结果上再跑一次', async (t) => {
+  // 这条测试在“树里”是绿的（HEAD 只有 1 个 commit），合并之后才变红（HEAD 变成 2 个）。
+  // 真实的翻车长这样：A 和 B 各自把测试改绿，两边的修法互相抵消。
+  const s = await setup(t, {
+    testScript: 'node -e "const n=+require(\'node:child_process\').execSync(\'git rev-list --count HEAD\').toString().trim();process.exit(n>1?1:0)"',
+  })
+
+  const r = await s.merge()
+  const body = await r.json()
+  assert.equal(r.status, 200, JSON.stringify(body))
+  // 合并本身是成功的：闸门看的是树里的那份结果
+  assert.equal(body.ok, true)
+  assert.equal(body.branchDeleted, true)
+  // 但合并结果没能通过测试——这件事必须一起返回，不能报个 ok 就完事
+  assert.equal(body.postMerge.ran, true)
+  assert.equal(body.postMerge.ok, false)
+
+  const evs = readFileSync(s.evPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+  const post = evs.filter((e) => e.kind === 'verification/ran' && e.payload.phase === 'post-merge')
+  assert.equal(post.length, 1, 'post-merge run is recorded')
+  assert.equal(post[0].payload.ok, false)
 })
 
 test('这次是它把测试弄红的：不许合，主分支和树都保持原样', async (t) => {
