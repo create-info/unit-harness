@@ -1965,6 +1965,14 @@ export class Harness {
     const startedAt = Date.now()
     const tagBase = (this.session?.id ?? 'run').slice(-6)
 
+    // 树是从 HEAD 建的：主工作区里没提交的改动，worker 一概看不见。
+    // 不说清楚的话，人会以为“它在我的最新代码上干活”——其实不是，
+    // 而且合并闸门会因为工作区脏直接拒绝，树就永远挂在那里。
+    const dirtyBase = gitReady ? this.dirtyBaseFiles() : []
+    if (dirtyBase.length) {
+      this.ev('worker/dirty-base', { files: dirtyBase.slice(0, 20), count: dirtyBase.length }, 'environment')
+    }
+
     // 先把树建好再一起开跑：一边建树一边起 worker，会有一个跑在还没建完的目录里
     const plans: Array<{ dir: string; worktree: { path: string; branch: string } | null; label: string; note?: string }> = []
     for (let i = 0; i < tasks.length; i++) {
@@ -2069,6 +2077,10 @@ export class Harness {
       : ''
     const body = runs.map((r, i) => `\n--- ${i + 1}. ${r.agent} ---\n${r.text ? r.text.slice(0, 4000) : '(no text)'}`).join('\n')
     const preNote = preRed ? `，${preRed} 个树基线就红（不计）` : ''
+    const dirtyNote = dirtyBase.length
+      ? `\n\n⚠ 主工作区还有 ${dirtyBase.length} 个文件没提交（${dirtyBase.slice(0, 3).join('、')}${dirtyBase.length > 3 ? ' …' : ''}）。` +
+        '树是从 HEAD 建的，**看不到这些改动**；合并前闸门也会因为它们拒绝。先提交（或 stash）再合并。'
+      : ''
     const noIsoNote = !isolatedNow && tasks.length > 1
       ? `\n\n⚠ 这次**没有隔离**：${tasks.length} 个 agent 在同一个目录里跑（${!wantIso ? '模型显式要求 isolate:none' : '建不了树'}）。` +
         '它们会互相覆盖同一批文件——结果里那个「改了 N 个文件」是合并计数，不是各自的。'
@@ -2082,7 +2094,7 @@ export class Harness {
       ? `，测试 ${passed}/${tested.length} 过 —— 没过的那些分支别合并，先让它修`
       : tested.length ? `，测试全过（${tested.length} 个）` : '') + preNote
     return {
-      content: `[派出去 ${runs.length} 个，完成 ${okCount} 个${testSummary}]\n${lines.join('\n')}${body}${review}${noIsoNote}${strayNote}`,
+      content: `[派出去 ${runs.length} 个，完成 ${okCount} 个${testSummary}]\n${lines.join('\n')}${body}${review}${dirtyNote}${noIsoNote}${strayNote}`,
     }
   }
 
@@ -2633,6 +2645,17 @@ export class Harness {
    * 只读不写：扫事件拿到分支 → 找树 → `git status` 看它改了哪些文件。
    * 有交集就返回，让调用方把话带给模型——**不能沉默**，沉默的结果是同一个 bug 两份修法。
    */
+  /** 主工作区里未提交的文件（相对路径，`.uh/` 之外）。树从 HEAD 建，这些改动它看不到。 */
+  private dirtyBaseFiles(): string[] {
+    try {
+      const raw = execFileSync('git', ['-C', this.workspace, 'status', '--porcelain'], { encoding: 'utf8' }) as string
+      return raw
+        .split('\n')
+        .map((l) => l.replace(/^..\s+/, '').trim())
+        .filter((f) => f && !f.startsWith('.uh/'))
+    } catch { return [] }
+  }
+
   private writeClashesWithPendingBranch(name: string, args: Record<string, unknown>): { files: string[]; branches: string[] } | null {
     const targets = writtenPaths(name, args)
     if (targets.length === 0) return null

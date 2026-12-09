@@ -291,3 +291,38 @@ test('有 landlock 时：往树外写会被内核拒绝，报告写明沙箱', a
     server.close()
   }
 })
+
+test('主工作区有没提交的改动：树看不到它们，先在报告里说清楚', async () => {
+  const repo = makeRepo()
+  // 人在派活之前正改到一半：这个改动在 HEAD 里没有，树里也不会有
+  writeFileSync(join(repo, 'README.md'), '# demo\n\nwip from the human\n', 'utf8')
+
+  const home = mkdtempSync(join(tmpdir(), 'uh-dirty-'))
+  const server = startMock({ tasks: [{ agent: 'claude', task: 'fix the parser' }] })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  const port = server.address().port
+
+  try {
+    const res = await runCli(
+      ['run', 'delegate', '--workspace', repo, '--base-url', `http://127.0.0.1:${port}/v1`,
+        '--model', 'mock', '--max-steps', '3', '--allow-unconfined', '--yes'],
+      { UH_HOME: home, UH_CLAUDE_BIN: FAKE_CLAUDE, FAKE_CLAUDE_MODE: 'ok' },
+      repo,
+    )
+    assert.equal(res.code, 0, `${res.out}\n${res.err}`)
+
+    const evs = eventsOf(home)
+    const ev = evs.find((e) => e.kind === 'worker/dirty-base')
+    assert.ok(ev, 'the dirty base is recorded')
+    assert.deepEqual(ev.payload.files, ['README.md'])
+
+    const out = evs.find((e) => e.kind === 'tool/output' && e.payload.tool === 'dispatch_agents')
+    assert.match(String(out.payload.output), /没提交/)
+    assert.match(String(out.payload.output), /看不到这些改动/)
+
+    // 树里确实是干净的 HEAD：人没提交的东西没被搬进去
+    assert.doesNotMatch(readFileSync(join(repo, 'README.md'), 'utf8'), /^# demo$/, 'the human file is untouched')
+  } finally {
+    server.close()
+  }
+})

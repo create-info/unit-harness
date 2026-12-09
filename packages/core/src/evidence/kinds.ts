@@ -47,6 +47,8 @@ export const SESSION_KINDS = [
   'worker/stray-writes',
   // native 要改的文件，某个未合并的分支里已经改过了：两份修法会打架
   'worker/overlap',
+  // 建树时主工作区还有没提交的改动：树从 HEAD 起，看不到它们
+  'worker/dirty-base',
   'protocol/received', 'protocol/sent',
   'error',
 ] as const
@@ -78,6 +80,7 @@ const REQUIRED: Partial<Record<SessionKind, string[]>> = {
   'worker/retry': ['worker', 'round'],
   'worker/stray-writes': ['files'],
   'worker/overlap': ['files'],
+  'worker/dirty-base': ['files', 'count'],
   'error': ['message'],
   'llm/request': ['model'],
   'llm/response': ['model', 'usage'],

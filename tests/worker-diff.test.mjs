@@ -9,7 +9,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { spawn, execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, existsSync, writeFileSync, rmSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -199,6 +199,13 @@ test('待合并清单：关掉页面再回来，也知道还有几棵树没处�
       assert.equal(b.tree, true, 'the worktree is still there')
       assert.ok(b.insertions > 0, 'the diff is counted, not just the branch name')
       assert.equal(b.verified, true, 'the test result travels with the branch')
+      assert.equal(b.blocked, '', 'nothing is blocking the merge yet')
+
+      // 人手里还有没提交的改动 → 清单上就要说“先提交”，别让人点进去才被拒
+      writeFileSync(join(repo, 'wip.txt'), 'half done\n', 'utf8')
+      const dirty = await fetch(`http://127.0.0.1:${servePort}/api/pending?session=${encodeURIComponent(sid)}`).then((r) => r.json())
+      assert.equal(dirty.branches[0].blocked, 'dirty')
+      unlinkSync(join(repo, 'wip.txt'))
 
       // 合并之后这条就该从清单里消失：人处理完了，界面不能还挂着
       const merged = await fetch(`http://127.0.0.1:${servePort}/api/worker-merge`, {

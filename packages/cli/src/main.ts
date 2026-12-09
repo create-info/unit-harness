@@ -611,6 +611,10 @@ function printEvent(kind: string, p: Record<string, unknown>): void {
       console.log(`  ⚙ ${p.tool as string}: ${detail.replace(/\s+/g, ' ').slice(0, 110)}`)
       break
     }
+    case 'worker/dirty-base':
+      console.log(`  ⚠ 主工作区有 ${p.count} 个文件没提交：树从 HEAD 建，看不到它们`)
+      break
+
     case 'worker/overlap': {
       const files = Array.isArray(p.files) ? (p.files as string[]).join('、') : ''
       const bs = Array.isArray(p.branches) ? (p.branches as string[]).join('、') : ''

@@ -1603,6 +1603,12 @@ export async function startServer(opts: ServeOptions = {}): Promise<{
           }
         } catch { /* 没有 worktree 命令就只报名字 */ }
 
+        let dirtyNow = false
+        try {
+          const st = execFileSync('git', ['-C', ws, 'status', '--porcelain'], { encoding: 'utf8' })
+          dirtyNow = st.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('?? .uh/')).length > 0
+        } catch { /* 判断不了就当干净，合并闸门那边还会再拦一次 */ }
+
         const branches = order.map((branch) => {
           const dir = trees.get(branch) ?? ''
           let files = 0
@@ -1630,6 +1636,8 @@ export async function startServer(opts: ServeOptions = {}): Promise<{
             sandbox: sandboxOf.get(branch) ?? 'none',
             verified: v?.ok === true,
             preExisting: v?.preExisting === true,
+            // 合不了的原因要写在清单上：点进面板才被告知“工作区脏”，白跑一趟
+            blocked: dirtyNow ? 'dirty' : (v && !v.ok && !v.preExisting) ? 'tests' : '',
             command: v?.command ?? '',
           }
         })
