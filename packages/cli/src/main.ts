@@ -28,6 +28,7 @@ import * as readline from 'node:readline'
 
 import { VERSION } from './version.ts'
 import { pluginDirs } from './plugin-dirs.ts'
+import { cmdWorktrees } from './worktrees.ts'
 import { createDevice, loadDevices, revokeDevice, pairUrl } from './pairing.ts'
 import { startServer, startServerOrRestart, openBrowser } from './serve.ts'
 import { startA2A } from './a2a.ts'
@@ -1637,6 +1638,11 @@ Usage:
   uh run "<task>"           run a single task with the model agent (sandboxed)
   uh host [list|add|test]   manage remote hosts (ssh targets, key paths only)
   uh sessions [n]           list recent sessions (newest first)
+
+  uh worktrees             every uh tree still hanging around in this repo, and whose it is
+  uh worktrees --json      same, for scripts
+  uh worktrees --prune     drop git's records for trees whose directory is already gone
+                           (does not touch real directories or branches)
   uh session prune --older-than 30d [--dry-run]
                             archive old sessions (moved, not deleted)
   uh checkpoints            what the last turn changed
@@ -1825,6 +1831,8 @@ async function main(): Promise<void> {
       await cmdExec(argv.slice(1)); return
     case 'sessions':
       cmdSessions(argv[1]); return
+    case 'worktrees':
+      cmdWorktrees(argv.slice(1)); return
     case 'checkpoints':
       cmdCheckpoints(); return
     case 'undo':
